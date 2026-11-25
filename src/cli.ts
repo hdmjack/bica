@@ -53,6 +53,11 @@ import {
 } from './lib/tunnel';
 import type { TunnelArgs } from './lib/tunnel';
 import {
+  syncBeforeTunnel,
+  takeTunnelSyncDue,
+  TUNNEL_ALREADY_SYNCED_ENV,
+} from './lib/tunnelSync';
+import {
   claimLocalSocket,
   cleanUpAfterDeadTunnel,
   describeTunnel,
@@ -72,6 +77,7 @@ import {
 } from './lib/ensureSyncReady';
 import {
   acquireWorkspace,
+  pinWorkingTree,
   runPinned,
   RemoteUnreachableError,
   WorkspaceInUseError,
@@ -303,9 +309,10 @@ Long-lived remote processes
                               socket file appearing, so a slow-starting server is waited for rather
                               than forwarded to early. A dropped connection reconnects with backoff.
                               Local clients connect to a path and need to know nothing about the
-                              remote. Holds no workspace lease, so
-                              'bica run' keeps working while a tunnel is up -- and takes no sync of
-                              its own, so the process reads whatever the last run synced. Ends when
+                              remote. Syncs this checkout first, as a pinned 'bica run' does, so
+                              the process reads the tree as it is now; the workspace is leased only
+                              for that sync, so 'bica run' keeps working while a tunnel is up (and a
+                              tunnel started during a run is refused with 98). Ends when
                               either side does, and unlinks the local socket on the way out so a
                               client sees "no server" rather than a path that cannot answer.
                               Needs OpenSSH 6.7+ on both ends (stream-local forwarding).
@@ -677,6 +684,12 @@ async function cmdTunnelRestart(localSocket: string): Promise<void> {
   process.stderr.write(
     `${dim('[bica]')} ${dim(`Starting the recorded tunnel for ${target} again.`)}\n`,
   );
+  // A restart is exactly when the source is most likely to have moved on since the tunnel was started.
+  const synced = await syncTreeForTunnel(record.remoteArgv);
+  if (synced !== 0) {
+    process.exitCode = synced;
+    return;
+  }
   await detachTunnel({
     localSocket: record.localSocket,
     remoteSocket: record.remoteSocket,
@@ -764,7 +777,9 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
   const child = spawn(process.execPath, argv, {
     detached: true,
     stdio: ['ignore', log, log],
-    env: process.env,
+    // The parent has just synced, in front of the caller where a refusal can be read. The child
+    // syncing again would double the start and could meet a run that began in between.
+    env: { ...process.env, [TUNNEL_ALREADY_SYNCED_ENV]: '1' },
   });
   child.unref();
   fs.closeSync(log);
@@ -813,6 +828,35 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
     `${dim('[bica]')} ${dim(`Detached and serving ${args.localSocket} (pid ${String(record?.pid ?? child.pid ?? 0)}).`)}\n` +
       `${dim('[bica]')} ${dim(`Output: ${logPath} — stop it with \`bica tunnel --stop ${args.localSocket}\`.`)}\n`,
   );
+}
+
+/**
+ * Push this checkout to the remote workspace under a brief lease, before a tunnel starts its command.
+ * See {@link syncBeforeTunnel}; this only supplies the real lease, push and process.
+ */
+async function syncTreeForTunnel(remoteArgv: readonly string[]): Promise<number> {
+  await ensureRemoteSshHostFromEnvOrPrompt();
+  const repoRoot = getRepoRoot();
+  const remote = loadResolvedRemoteConfig(repoRoot);
+  return syncBeforeTunnel({
+    acquire: () =>
+      acquireWorkspace({
+        remoteWorkspacePath: remote.remoteWorkspacePath,
+        runId: String(process.pid),
+        lease: sshLeaseOps(remote.sshHost),
+        sshHost: remote.sshHost,
+        command: `bica tunnel (syncing before it starts) -- ${remoteArgv.join(' ')}`,
+      }),
+    pin: () =>
+      pinWorkingTree(prepareSyncProjectFile({ verbose: false }), {
+        returnFlow: false,
+        // Unconditional: a detached tunnel is often started with stdout piped, and "which tree did this
+        // server load" is a question its caller should be able to answer from what was printed.
+        chrome: (text) => process.stderr.write(text),
+      }),
+    write: (text) => process.stderr.write(text),
+    process,
+  });
 }
 
 /**
@@ -868,6 +912,14 @@ async function cmdTunnel(
     removeTunnelRecord(args.localSocket);
   }
 
+  if (takeTunnelSyncDue(process.env)) {
+    const synced = await syncTreeForTunnel(args.remoteArgv);
+    if (synced !== 0) {
+      process.exitCode = synced;
+      return;
+    }
+  }
+
   if (args.detach) {
     await detachTunnel(args);
     return;
@@ -876,8 +928,6 @@ async function cmdTunnel(
   await ensureRemoteSshHostFromEnvOrPrompt();
   const repoRoot = getRepoRoot();
   const { sshHost, remoteWorkspacePath } = loadResolvedRemoteConfig(repoRoot);
-  // No sync of its own: the tree the remote process reads is whatever the last `bica run` put there,
-  // and syncing here would need the lease this command deliberately does not take.
   process.exitCode = await runTunnel({
     repoRoot,
     sshHost,

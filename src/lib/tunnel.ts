@@ -621,11 +621,11 @@ function pathExists(p: string): boolean {
  * The cost is a hop: a client's bytes cross a local socket pair before reaching ssh. For request/reply
  * traffic to a model that takes tens of milliseconds to answer, that is not a cost anyone can measure.
  *
- * Deliberately takes no workspace lease. A lease held for the lifetime of a tunnel would block every
- * `bica run` from this checkout for hours, and the audit that wants the tunnel runs tests through
- * `bica run` while using it. The safety a lease buys is not needed here either: the server reads the
- * source it loaded at startup, and a sync that changes that source changes the socket name the client
- * asks for, so a stale server stops being found rather than answering wrongly.
+ * Deliberately holds no workspace lease while it runs. A lease held for the lifetime of a tunnel would
+ * block every `bica run` from this checkout for hours, and the audit that wants the tunnel runs tests
+ * through `bica run` while using it. The caller syncs the tree, under a lease, before calling this
+ * (see `syncTreeForTunnel` in cli.ts), so the command starts on the current source. A restart from
+ * `--restart=on-exit|on-demand` does not sync again: it reads whatever the workspace holds by then.
  */
 export async function runTunnel(options: RunTunnelOptions): Promise<number> {
   const { sshHost, args } = options;
