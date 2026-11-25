@@ -1002,12 +1002,25 @@ while something can actually answer on it — clients of this shape read "the pa
 local one", and that fallback is only correct if bica never leaves a socket behind. So the local socket
 is bound only after the remote one exists, and unlinked when either end goes away.
 
-**It holds no workspace lease, and syncs nothing.** A lease held for the hours a tunnel lives would
-block every `bica run` from the same checkout, including the test runs that are the reason for wanting
-the tunnel in the first place. The tunnel therefore reads whatever the last run synced. That is safe for
-the case it was built for because the client names its socket after a digest of the server's own source:
-change the source, and the client asks for a socket the old server is not serving, so a stale server
-stops being found rather than answering out of date.
+**It syncs the checkout first, and then holds no workspace lease.** Before starting the command, a
+tunnel pushes this checkout's working tree exactly as a pinned `bica run` does, under the workspace
+lease, and gives the lease back the moment the push is done. A lease held for the hours a tunnel lives
+would block every `bica run` from the same checkout, including the test runs that are the reason for
+wanting the tunnel in the first place. Because it takes the lease to sync, a tunnel started while a run
+holds the workspace is refused with 98, like a second run; nothing is started. `--detach` and
+`--restart <path>` sync in the foreground, where a refusal can be read.
+
+It used to sync nothing, and read whatever the last run had left. The reasoning was that a client which
+names its socket after a digest of the server's source would never find a stale server. That protects
+against an old *server*, not an old *tree*: a tunnel started after a local edit launched a new server
+from the old files, under the socket name the edited source asked for, and it answered with the old
+code. In the report that found this, a parser spun at full CPU in a loop the local copy had already
+fixed.
+
+What still reads a moving tree: a later `bica run` syncs over the workspace a tunnel's server is using,
+and a `--restart=on-exit` or `on-demand` restart starts the command again without syncing. A server
+that loads its source at startup is unaffected by the first; the second reads whatever the workspace
+holds at that moment.
 
 **Readiness is an answer, not a file.** A socket file at the remote path proves nothing: a server that
 loads a language model takes twenty seconds to bind, and a file left by a previous server that was

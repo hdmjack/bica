@@ -34,6 +34,7 @@ import {
 import { warnAboutStaleRemoteGit } from './staleRemoteGit';
 import { readLocalBicaSettings } from '../localBicaSettings';
 import { pushPinnedWorkingTree } from './pinnedSync';
+import type { PinnedPushResult } from './pinnedSync';
 import {
   describeMtimeRepair,
   repairSyncedMtimes,
@@ -315,6 +316,120 @@ function warnAboutDeletedGeneratedFiles(
   );
 }
 
+/** What {@link pinWorkingTree} leaves behind for the command that follows it. */
+export type PinnedTree =
+  | { ok: false; code: number }
+  | { ok: true; push: PinnedPushResult; workspaceCreated: boolean; syncGit: boolean };
+
+/**
+ * Make the remote workspace an exact copy of this checkout's working tree, once: the part of a pinned
+ * run that happens before its command. The caller must already hold the workspace lease.
+ *
+ * Split out of {@link runPinned} for `bica tunnel`, which needs the same push and nothing after it. A
+ * tunnel used to sync nothing and run whatever the last `bica run` had left there, so a tunnel started
+ * after a local edit served the old code without a word -- and the client, which names its socket after
+ * a digest of the *local* source, found it under the new name. Sharing the code rather than copying it
+ * keeps the two from drifting: the tunnel gets the torn-tree refusal, `git.sync` and the mtime repair too.
+ */
+export async function pinWorkingTree(
+  prep: PrepareResult,
+  options: { returnFlow: boolean; chrome: (text: string) => void },
+): Promise<PinnedTree> {
+  const { chrome } = options;
+  const dirReady = await ensureRemoteWorkspaceDirectory(
+    prep.config.sshHost,
+    prep.config.remoteWorkspacePath,
+  );
+  if (dirReady.code !== 0) {
+    return { ok: false, code: dirReady.code };
+  }
+
+  // A live sync from another checkout would overwrite the pinned tree under the run.
+  {
+    endLeftoverRunSyncs();
+    const stop = settleOtherCheckoutsSyncs({
+      repoRoot: prep.repoRoot,
+      remoteSyncUrl: prep.remoteSyncUrl,
+    });
+    if (stop !== undefined) {
+      return { ok: false, code: stop };
+    }
+  }
+  chrome(
+    `${dim('[bica]')} ${dim('Pinning working tree to')} ${syncRemoteTarget(prep.remoteSyncUrl)}\n`,
+  );
+  const push = pushPinnedWorkingTree({
+    repoRoot: prep.repoRoot,
+    remoteSyncUrl: prep.remoteSyncUrl,
+    syncIgnorePaths: prep.syncIgnorePaths,
+    returnFlowPaths: options.returnFlow ? prep.returnFlowPaths : [],
+  });
+  if (!push.ok) {
+    if (push.torn === true) {
+      process.stderr.write(
+        `${warn('[bica]')} The working tree changed while syncing: ` +
+          `${shortOid(push.treeOidBefore ?? '?')} → ${shortOid(push.treeOidAfter ?? '?')}. ` +
+          'Refusing to run, because what landed on the remote is a mix of both and a result from it ' +
+          'would look exactly like a real verification.\n' +
+          'Let local git settle -- finish the checkout or rebase -- and run it again.\n',
+      );
+    }
+    return { ok: false, code: 1 };
+  }
+
+  warnAboutDeletedGeneratedFiles(prep.repoRoot, push.deleted);
+
+  // Before the command, not after: a build tool compares the source it is about to read against the
+  // object it already has, so the stamp has to be in place by the time it looks.
+  if (
+    wantsMtimeRepair({
+      ...prep,
+      buildDir: readLocalBicaSettings(prep.repoRoot).buildDir,
+    })
+  ) {
+    const repaired = repairSyncedMtimes({
+      sshHost: prep.config.sshHost,
+      remoteWorkspacePath: prep.config.remoteWorkspacePath,
+      paths: push.transferred,
+    });
+    const said = describeMtimeRepair(repaired);
+    if (said !== undefined) {
+      process.stderr.write(`${dim('[bica]')} ${dim(said)}\n`);
+    }
+  }
+
+  // The tree (and so `mise.toml`) is on the remote now, which is what `mise trust` needs to see.
+  if (dirReady.created) {
+    const trusted = remoteTrustMiseWorkspace(
+      prep.config.sshHost,
+      prep.config.remoteWorkspacePath,
+    );
+    if (trusted) {
+      // Unconditional, not via `chrome`: that helper hides itself when stdout is piped, and this step
+      // spent its whole life invisible. Confirming it worked only on a TTY would repeat the fault that
+      // let two separate bugs in it go unnoticed. It fires once per workspace creation, so it is not noise.
+      process.stderr.write(
+        `${dim('[bica]')} ${dim('Trusted this new workspace with mise.')}\n`,
+      );
+    }
+  }
+
+  const { syncGit } = resolveBicaPluginConfig(prep.repoRoot);
+  if (syncGit) {
+    chrome(`${dim('[bica]')} ${dim('Syncing .git → remote (git.sync)…')}\n`);
+    const stop = gitSyncStopsRun(pushGitToRemote(prep), prep.config.sshHost);
+    if (stop !== undefined) {
+      return { ok: false, code: stop };
+    }
+  }
+  return {
+    ok: true,
+    push,
+    workspaceCreated: dirReady.created,
+    syncGit,
+  };
+}
+
 /**
  * Run a command against a pinned copy of the content: push once, run, optionally pull.
  * Returns the remote command's exit code, or a non-zero bica-side code when the push failed.
@@ -363,14 +478,6 @@ export async function runPinned(options: {
   // and a guess that is usually right is the worst kind here, because the pull mirrors, removing local files.
   const returnFlow = options.returnFlowOptIn;
 
-  const dirReady = await ensureRemoteWorkspaceDirectory(
-    prep.config.sshHost,
-    prep.config.remoteWorkspacePath,
-  );
-  if (dirReady.code !== 0) {
-    return dirReady.code;
-  }
-
   // The lease was taken during workspace selection, before anything was synced, and is released by the
   // caller. By the time we get here the workspace is ours.
   const claimExpr = claimPathExpr(prep.config.remoteWorkspacePath);
@@ -383,85 +490,13 @@ export async function runPinned(options: {
   process.stderr.write(
     `${dim('[bica]')} workspace ${prep.remoteSyncUrl}  run ${options.owner.runId}\n`,
   );
-  // A live sync from another checkout would overwrite the pinned tree under the run.
-  {
-    endLeftoverRunSyncs();
-    const stop = settleOtherCheckoutsSyncs({
-      repoRoot: prep.repoRoot,
-      remoteSyncUrl: prep.remoteSyncUrl,
-    });
-    if (stop !== undefined) {
-      return stop;
-    }
+  const pinned = await pinWorkingTree(prep, { returnFlow, chrome });
+  if (!pinned.ok) {
+    return pinned.code;
   }
-  chrome(
-    `${dim('[bica]')} ${dim('Pinning working tree to')} ${syncRemoteTarget(prep.remoteSyncUrl)}\n`,
-  );
-  const push = pushPinnedWorkingTree({
-    repoRoot: prep.repoRoot,
-    remoteSyncUrl: prep.remoteSyncUrl,
-    syncIgnorePaths: prep.syncIgnorePaths,
-    returnFlowPaths: returnFlow ? prep.returnFlowPaths : [],
-  });
-  if (!push.ok) {
-    if (push.torn === true) {
-      process.stderr.write(
-        `${warn('[bica]')} The working tree changed while syncing: ` +
-          `${shortOid(push.treeOidBefore ?? '?')} → ${shortOid(push.treeOidAfter ?? '?')}. ` +
-          'Refusing to run, because what landed on the remote is a mix of both and a result from it ' +
-          'would look exactly like a real verification.\n' +
-          'Let local git settle -- finish the checkout or rebase -- and run it again.\n',
-      );
-    }
-    return 1;
-  }
+  const { push, syncGit } = pinned;
+  const dirReady = { created: pinned.workspaceCreated };
   const runId = options.owner.runId;
-
-  warnAboutDeletedGeneratedFiles(prep.repoRoot, push.deleted);
-
-  // Before the command, not after: a build tool compares the source it is about to read against the
-  // object it already has, so the stamp has to be in place by the time it looks.
-  if (
-    wantsMtimeRepair({
-      ...prep,
-      buildDir: readLocalBicaSettings(prep.repoRoot).buildDir,
-    })
-  ) {
-    const repaired = repairSyncedMtimes({
-      sshHost: prep.config.sshHost,
-      remoteWorkspacePath: prep.config.remoteWorkspacePath,
-      paths: push.transferred,
-    });
-    const said = describeMtimeRepair(repaired);
-    if (said !== undefined) {
-      process.stderr.write(`${dim('[bica]')} ${dim(said)}\n`);
-    }
-  }
-
-  // The tree (and so `mise.toml`) is on the remote now, which is what `mise trust` needs to see.
-  if (dirReady.created) {
-    const trusted = remoteTrustMiseWorkspace(
-      prep.config.sshHost,
-      prep.config.remoteWorkspacePath,
-    );
-    if (trusted) {
-      // Unconditional, not via `chrome`: that helper hides itself when stdout is piped, and this step
-      // spent its whole life invisible. Confirming it worked only on a TTY would repeat the fault that
-      // let two separate bugs in it go unnoticed. It fires once per workspace creation, so it is not noise.
-      process.stderr.write(
-        `${dim('[bica]')} ${dim('Trusted this new workspace with mise.')}\n`,
-      );
-    }
-  }
-
-  const { syncGit } = resolveBicaPluginConfig(prep.repoRoot);
-  if (syncGit) {
-    chrome(`${dim('[bica]')} ${dim('Syncing .git → remote (git.sync)…')}\n`);
-    const stop = gitSyncStopsRun(pushGitToRemote(prep), prep.config.sshHost);
-    if (stop !== undefined) {
-      return stop;
-    }
-  }
 
   // Before the command, not after it: a command that believes a stale repository succeeds, and a
   // warning under a successful run is the only place it can be read.

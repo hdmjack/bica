@@ -3,6 +3,25 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.13 — 2026-11-25
+
+### Fixed
+- **`bica tunnel` syncs the checkout before it starts its command.** Raised against 0.10.12: a tunnel started
+  after an uncommitted local edit ran the parser from the remote's copy, which still had the line the edit had
+  fixed, and the server spun at 99% CPU in that loop while every request waited. Both checkouts were at the same
+  commit; the remote copy was simply whatever the last `bica run` had sent.
+  - **What it was.** A tunnel deliberately synced nothing, on the reasoning that its client names the socket after
+    a digest of the server's source, so a stale server would never be found. That guards against an old server,
+    not an old tree: the new server was started from the old files under the socket name the edited source asked
+    for, so the client found it.
+  - **What changed.** Before starting its command a tunnel now makes the same pinned push a `bica run` makes, with
+    the torn-tree refusal, `git.sync` and the mtime repair, under the workspace lease, and gives the lease back as
+    soon as the push is done. `bica run` still works while a tunnel is up.
+  - **A tunnel started while a run holds the workspace is refused with 98,** as a second run is, and nothing is
+    started. `--detach` and `--restart <path>` sync in the foreground, where that refusal can be read.
+  - **Not changed:** a later `bica run` still syncs over a running tunnel's workspace, and a `--restart=on-exit` or
+    `on-demand` restart starts the command again on whatever the workspace holds by then.
+
 ## 0.10.12 — 2026-11-23
 
 ### Fixed
