@@ -3,6 +3,19 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.14 — unreleased
+
+### Added
+- **`BICA_ARTIFACTS=0` leaves one run's `artifacts:` on the remote.** Asked for by a repository whose
+  `artifacts:` names a 277 MB debug binary and whose job queue syncs every job through a pinned run: a
+  `cargo check` or a test run copied that binary home each time a build had changed it. Nothing per run
+  turned it off; `BICA_RETURN_FLOW=0` covers return-flow only.
+  - The run says it skipped them (`BICA_ARTIFACTS=0: not bringing home …`), and a pinned run takes no
+    snapshot of them before giving the workspace back.
+  - Read where the copy happens: for a detached run, by `bica wait`.
+  - **Not changed:** the list as parsed, so `bica doctor`, the unprotected-artifact warning before a run
+    and the mtime repair (which `artifacts:` turns on) behave as before.
+
 ## 0.10.13 — 2026-11-25
 
 ### Fixed
