@@ -788,6 +788,17 @@ a caller reads as "the new binary is here". A command that failed keeps its own 
 the remote has not got at all is not a failure: running something other than the build that makes
 it is the usual reason.
 
+A run that builds nothing can leave them on the remote with `BICA_ARTIFACTS=0`:
+
+```bash
+BICA_ARTIFACTS=0 bica run cargo check
+```
+
+Without it, a `cargo check` copies home the binary the last build left — only when that binary
+changed since the last copy, but a binary changes with every build. The skip is named on the run, so
+a local copy older than expected has a reason on screen. For a detached run it is `bica wait` that
+copies, so set it there.
+
 ## Running several commands at once
 
 Separate commands with `--also`. They run concurrently in one remote workspace, against one copy of
@@ -1168,6 +1179,7 @@ taken over, with a line saying so, because otherwise every hard kill would need 
 | `BICA_TUNNEL_DEAD_AFTER` | Seconds a tunnel's forward may go unanswered before ssh gives up (default `60`). Raise it on a link that stalls legitimately |
 | `BICA_SYNC_FLUSH` | `1` = before `bica run`, run `mutagen sync flush` on the primary session so the **remote** finishes catching up to **local** (slower; use if you hit brief sync lag) |
 | `BICA_RETURN_FLOW` | `0` = disable the post-`bica run` rsync that pulls whitelisted artifacts (snapshots, etc.) **remote → local** (see "Return-flow" above) |
+| `BICA_ARTIFACTS` | `0` = do not bring this run's `artifacts:` home: for a run that builds nothing, such as a check or a test run, so an earlier build's binary is not copied again. For a detached run, set it where `bica wait` runs, since that is what copies |
 | `BICA_GIT_SYNC` | `1`/`0` = enable/disable the pre-`bica run` rsync of `.git` **local → remote** (overrides `git.sync` in `bica.yml`; see "Git-dependent commands" above) |
 | `BICA_PLUGIN_MODE` | `auto` \| `explicit` |
 | `BICA_PACKAGE_MANAGER_PLUGINS` | Comma-separated ids |

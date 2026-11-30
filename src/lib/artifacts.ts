@@ -50,6 +50,24 @@ const SOURCE_NOT_THERE =
 export const ARTIFACTS_NOT_HOME_EXIT = 93;
 
 /**
+ * Whether `artifacts:` is switched off for this run (`BICA_ARTIFACTS=0`).
+ *
+ * The list is a property of the repository, but whether a run wants it is a property of the run: a
+ * `cargo check` or a test run that builds nothing has no business copying home the 277 MB binary an
+ * earlier build left in the workspace. Read wherever the list is used, not where it is parsed, so the
+ * config stays what the file says and `bica doctor` and the mtime repair see it unchanged. For a
+ * detached run it is read by `bica wait`, the process that copies.
+ */
+export function artifactsDisabled(): boolean {
+  return process.env.BICA_ARTIFACTS?.trim() === '0';
+}
+
+/** The `artifacts:` entries this run brings home: the configured list, or none under `BICA_ARTIFACTS=0`. */
+export function wantedArtifacts(artifacts: readonly string[]): readonly string[] {
+  return artifactsDisabled() ? [] : artifacts;
+}
+
+/**
  * The run's exit code, once its artifacts have been fetched.
  *
  * Only a passing command is changed. A failing one already says the outputs cannot be trusted, and

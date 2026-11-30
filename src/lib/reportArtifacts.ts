@@ -1,4 +1,4 @@
-import { artifactsNotProtected, describeArtifactPull, pullArtifacts } from './artifacts';
+import { artifactsDisabled, artifactsNotProtected, describeArtifactPull, pullArtifacts } from './artifacts';
 import type { ArtifactOutcome } from './artifacts';
 import { dim, warn } from '../terminalStyle';
 
@@ -25,6 +25,13 @@ export function reportArtifactPull(
   sourceUrl: string = prep.remoteSyncUrl,
 ): readonly ArtifactOutcome[] {
   if (prep.artifacts.length === 0) {
+    return [];
+  }
+  if (artifactsDisabled()) {
+    // Said, not silent: somebody who listed a binary and finds yesterday's should see why.
+    process.stderr.write(
+      `${dim('[bica]')} ${dim(`BICA_ARTIFACTS=0: not bringing home ${prep.artifacts.join(', ')}.`)}\n`,
+    );
     return [];
   }
   const unprotected = artifactsNotProtected({

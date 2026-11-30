@@ -373,6 +373,8 @@ Environment
                                  (overrides git.sync in bica.yml)
   BICA_WRITE_BACK                Set to 0 to skip noticing which files a run wrote on the remote
                                  (and, with --write-back, copying them home)
+  BICA_ARTIFACTS                 Set to 0 to leave this run's \`artifacts:\` on the remote (for a
+                                 detached run, set it for \`bica wait\`, which does the copy)
 
 Globals (parsed from the full argv; not forwarded to the remote — put before "run" for clarity)
   -y, --yes              Auto-confirm prompts in 'bica start'. 'bica run' never prompts.

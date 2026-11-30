@@ -51,7 +51,7 @@ import {
 } from './returnFlow';
 import { reportArtifactPull } from './reportArtifacts';
 import { endLeftoverRunSyncs, settleOtherCheckoutsSyncs } from './ensureSyncReady';
-import { exitAfterArtifactPull } from './artifacts';
+import { exitAfterArtifactPull, wantedArtifacts } from './artifacts';
 import {
   placeWriteBackMarker,
   probeWriteBack,
@@ -668,7 +668,7 @@ export async function runPinned(options: {
                 excludes: buildReturnFlowExcludes(prep.syncIgnorePaths),
               }
             : null,
-        artifacts: prep.artifacts,
+        artifacts: wantedArtifacts(prep.artifacts),
       },
     });
     if (stage !== null && options.releaseLease(code)) {

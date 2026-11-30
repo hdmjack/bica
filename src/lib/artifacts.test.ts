@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ARTIFACTS_NOT_HOME_EXIT,
   artifactDestination,
+  artifactsDisabled,
   artifactsNotProtected,
   buildArtifactRsyncArgs,
   describeArtifactPull,
   exitAfterArtifactPull,
   parseItemizedChanges,
   pullArtifacts,
+  wantedArtifacts,
 } from './artifacts';
 import type { RsyncRunner } from './artifacts';
 import { reportArtifactPull } from './reportArtifacts';
@@ -323,5 +325,74 @@ describe('a copy home that fails part-way', () => {
     expect(said).toContain('Could not bring home target/debug/viewer');
     expect(said).toContain('unexpected end of file');
     expect(said).toContain('The local target/debug/viewer is stale');
+  });
+});
+
+describe('BICA_ARTIFACTS=0', () => {
+  const original = process.env.BICA_ARTIFACTS;
+  let bin = '';
+  let repoRoot = '';
+  let originalPath = '';
+
+  beforeEach(() => {
+    // An rsync that must never run: the switch is the only reason nothing is copied.
+    bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bica-norsync-'));
+    repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bica-fakerepo-'));
+    fs.writeFileSync(path.join(bin, 'rsync'), `#!/bin/sh\ntouch "${repoRoot}/rsync-ran"\nexit 0\n`, {
+      mode: 0o755,
+    });
+    originalPath = process.env.PATH ?? '';
+    process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = originalPath;
+    if (original === undefined) {
+      delete process.env.BICA_ARTIFACTS;
+    } else {
+      process.env.BICA_ARTIFACTS = original;
+    }
+    vi.restoreAllMocks();
+    fs.rmSync(bin, { recursive: true, force: true });
+    fs.rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  const prep = () => ({
+    artifacts: ['target/debug/viewer'],
+    syncIgnorePaths: ['target'],
+    generatedPaths: [],
+    remoteSyncUrl: 'mini:~/code/repo',
+    repoRoot,
+  });
+
+  it('copies nothing, says so, and leaves a passing run at 0', () => {
+    process.env.BICA_ARTIFACTS = '0';
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const outcomes = reportArtifactPull(prep());
+    expect(outcomes).toEqual([]);
+    expect(exitAfterArtifactPull(0, outcomes)).toBe(0);
+    expect(fs.existsSync(path.join(repoRoot, 'rsync-ran'))).toBe(false);
+    const said = stderr.mock.calls.map((c) => String(c[0])).join('');
+    expect(said).toContain('BICA_ARTIFACTS=0: not bringing home target/debug/viewer');
+  });
+
+  it('leaves the list alone when unset or set to anything but 0', () => {
+    for (const value of [undefined, '1', '']) {
+      if (value === undefined) {
+        delete process.env.BICA_ARTIFACTS;
+      } else {
+        process.env.BICA_ARTIFACTS = value;
+      }
+      expect(artifactsDisabled()).toBe(false);
+      expect(wantedArtifacts(['a', 'b'])).toEqual(['a', 'b']);
+    }
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    reportArtifactPull(prep());
+    expect(fs.existsSync(path.join(repoRoot, 'rsync-ran'))).toBe(true);
+  });
+
+  it('empties the list a pinned run snapshots', () => {
+    process.env.BICA_ARTIFACTS = ' 0 ';
+    expect(wantedArtifacts(['target/debug/viewer'])).toEqual([]);
   });
 });
