@@ -3,7 +3,7 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
-## 0.10.14 — unreleased
+## 0.10.14 — 2026-11-29
 
 ### Added
 - **`BICA_ARTIFACTS=0` leaves one run's `artifacts:` on the remote.** Asked for by a repository whose
