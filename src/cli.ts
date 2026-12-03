@@ -1120,7 +1120,9 @@ async function runWithLiveSession(options: {
   // a nuisance.
   writeLiveRunMarker(repoRoot, key);
   if (!mutagenProjectStart(repoRoot, projectFilePath)) {
-    process.exit(1);
+    // Nothing was synced and nothing ran, so this is not a verdict on the code: 94, not the 1 of a
+    // failed check.
+    process.exit(SYNC_NOT_READY_EXIT);
   }
   // Ends the session if this process dies without reaching `cleanup` below -- `kill -9` included.
   startSyncWatchdog({

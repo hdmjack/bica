@@ -15,6 +15,16 @@ describe('workspaceKey', () => {
     expect(workspaceKey('mini:~/code/a')).toMatch(/^[0-9a-f]{8}$/);
   });
 
+  it('gives a name that starts with a letter when the folder name starts with a digit', () => {
+    const url = 'mini:~/code/a';
+    for (const folder of ['9927', '10862', '8970', '-x', '']) {
+      expect(syncSessionName(folder, url)).toMatch(/^[a-z][a-z0-9-]*$/);
+    }
+    expect(syncSessionName('9927', url)).toBe(`s-9927-${workspaceKey(url)}`);
+    // A name that already starts with a letter is left as it was, so existing sessions keep theirs.
+    expect(syncSessionName('repo', url)).toBe(`repo-${workspaceKey(url)}`);
+  });
+
   it('names session and project file after the key, in a form Mutagen accepts', () => {
     const url = 'mini:~/code/a';
     expect(syncSessionName('repo', url)).toBe(`repo-${workspaceKey(url)}`);
