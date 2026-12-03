@@ -282,6 +282,9 @@ Commands that write files
 
 Workspace
   init                        Interactive setup: create bica.yml + .bica/local.yml (SSH/path).
+  init --from-main            In a linked git worktree: copy both files from the main checkout. They
+                              are gitignored, so a new worktree has neither. \`--from <checkout>\`
+                              copies from any other checkout. Never overwrites a file already there.
   doctor                      Check everything bica needs — local tools, config, the remote and its
                               toolchain — and say what to do about whatever is missing. Exits non-zero
                               if something would stop a run. Run this first when anything is odd.
@@ -1742,7 +1745,7 @@ async function main(): Promise<void> {
 
     switch (sub) {
       case 'init':
-        await cmdInit();
+        await cmdInit(tail);
         break;
       case 'prepare':
         await cmdPrepare();

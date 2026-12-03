@@ -15,6 +15,7 @@ import {
   workspaceKey,
 } from './lib/workspaceKey';
 
+import { mainCheckoutOf } from './lib/mainCheckout';
 import { readLocalBicaSettings } from './localBicaSettings';
 import type { LocalBicaSettings } from './localBicaSettings';
 
@@ -628,12 +629,28 @@ function readRemoteWorkspacePath(
   return `~/code/${os.userInfo().username}/${repoBasename}`;
 }
 
+/** For a linked worktree whose main checkout has a host configured: where to copy it from. */
+function mainHostHint(repoRoot: string): string {
+  const main = mainCheckoutOf(repoRoot);
+  if (
+    main === undefined ||
+    readLocalBicaSettings(main).sshHost === undefined
+  ) {
+    return '';
+  }
+  return (
+    `\nThis is a linked worktree, and the main checkout at ${main} has a host in .bica/local.yml. ` +
+    '`bica init --from-main` copies it here.'
+  );
+}
+
 export function loadRemoteEnvConfig(repoRoot: string): RemoteEnvConfig {
   const local = readLocalBicaSettings(repoRoot);
   const sshHost = readSshHost(repoRoot);
   if (!sshHost) {
     throw new Error(
-      'SSH host not configured: set BICA_SSH_HOST, run `bica init`, or run from a TTY to be prompted (see `bica help`).',
+      'SSH host not configured: set BICA_SSH_HOST, run `bica init`, or run from a TTY to be prompted (see `bica help`).' +
+        mainHostHint(repoRoot),
     );
   }
 
