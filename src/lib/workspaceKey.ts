@@ -24,9 +24,16 @@ export function projectFileRelative(key: string): string {
 /** The pre-0.9 project file, shared by every workspace of a checkout. Read only, to end its sync. */
 export const LEGACY_PROJECT_FILE_RELATIVE = path.join('.bica', 'project.yml');
 
-/** A Mutagen session name that cannot collide with another workspace's session from the same checkout. */
+/**
+ * A Mutagen session name that cannot collide with another workspace's session from the same checkout.
+ *
+ * Mutagen refuses a name that does not start with a letter, and the base is the checkout's folder
+ * name, so a worktree called `9927` (named after its PR) failed before anything synced. A base that
+ * starts with anything else gets `s-` in front of it.
+ */
 export function syncSessionName(baseName: string, remoteSyncUrl: string): string {
-  return `${baseName}-${workspaceKey(remoteSyncUrl)}`;
+  const base = /^[A-Za-z]/.test(baseName) ? baseName : `s-${baseName}`;
+  return `${base}-${workspaceKey(remoteSyncUrl)}`;
 }
 
 /** Where a `bica run` records that it started this workspace's sync; see `ensureSyncReady.ts`. */

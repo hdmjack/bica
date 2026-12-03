@@ -3,6 +3,20 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.15 — 2026-12-03
+
+### Fixed
+- **A checkout whose folder name starts with a digit can sync.** Found when agents ran `bica run` from git
+  worktrees named after their PR numbers (`9927`, `10862`, `8970`): the run failed before it synced anything with
+  `invalid synchronization session name (9927-e5b5b2b4): name does not start with Unicode letter`.
+  - **What it was.** The sync session is named after the checkout's folder plus a hash of the workspace, and
+    Mutagen refuses a name that does not start with a letter. A folder name starting with anything else now gets
+    `s-` in front. A name that already starts with a letter is unchanged, so no existing session is renamed.
+  - **A sync that cannot start exits 94, not 1.** Nothing was synced and nothing ran, so it is not a verdict on the
+    code; 1 read as a failing check to a caller that looked only at the exit code.
+  - **Not explained:** the report saw runs from digit-named folders succeed before one failed. Nothing in bica
+    treats a first run differently, so those earlier successes are unaccounted for.
+
 ## 0.10.14 — 2026-11-29
 
 ### Added
