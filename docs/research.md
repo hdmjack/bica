@@ -562,3 +562,43 @@ remote still arrives. Checked on both the live and the pinned (`--also --return-
 within the same second with the same size would not be seen; the output file the run itself writes is
 handled separately and not reported.
 
+
+### `tsc --build` on a shared remote: a pinned push passes without checking, or fails on a correct branch
+
+Reported 2026-12-03 from six agents resolving conflicts in worktrees of one monorepo, all running `bica run`
+against one remote workspace. Typechecks reported `getIsAiAgentEnabledFeatureActive` and `FeatureFlag.AiAgent`
+missing from files whose source defined them, always right after another agent had run the branch that
+removes the flag, and that branch's own typecheck took 24 s. Reproduced 2026-12-03 against the mini with two
+worktrees (`1001` on a commit without an export, `1002` on one with it) of a two-project `tsc -b` repo,
+`dist` in `sync.ignore.paths`, one remote path for both.
+
+| Run from tree B, after the remote was built from tree A | exit | what the remote's `.d.ts` held after |
+|---|---|---|
+| plain `bica run pnpm exec tsc -b` (live session) | 0 | the new export (rebuilt) |
+| `bica run pnpm exec tsc -b --also …` (pinned push), 0.10.16 | **0 in 1 s** | **the old one; nothing was checked** |
+| the same, after touching one file in B | **1: `Module "common" has no exported member 'Flag'`** | the old one |
+| the same, 0.10.17 | 0, `Stamped 2 synced files` | the new export |
+
+**Cause.** `tsc --build` and `tsgo --build` call a project up to date when its newest input is older than its
+output, and do not read the files. `dist` is ignored, so it stays on the remote and belongs to whichever tree
+built last. The pinned push is `rsync -a`, which keeps each file's local mtime, so a branch's source arrives
+older than the other branch's output: the project is "up to date" and a pass means nothing, or a file that is
+newer is checked against the other branch's declarations. The live session delivers files stamped with the
+remote's clock (measured earlier, and again here), so it is unaffected. bica already had the repair, stamping
+what a push delivered, but only switched it on for repos with `artifacts:`, a toolchain, a build directory or a
+Rust target, on the reasoning that a Node repo's tools read content. Float's config has none of them.
+
+**Wrong turns.** The first local reproduction showed nothing: build and touch landed in the same second and the
+check is strict about "older". Use a gap of at least two seconds. The first diagnosis in `splitBuildState.ts`,
+"timestamps are preserved", had been disproved for the live session, which is why it was dropped there, and
+was right all along for the pinned one.
+
+**Fix.** A pinned push stamps what it delivered whenever `sync.ignore.paths` leaves a build-output directory on
+the remote, and the cap on how many files it will stamp went from 2000 to 20000, because a skipped stamp is
+the silent false pass again. **Not fixed:** a file whose size is unchanged and whose only difference is time
+is not stamped (see `parseTransferredPaths`), so a same-size edit arriving by a branch switch can still be
+skipped. And `--write-back`, `--detach` and `--also` are the only runs on this path; a plain `bica run`
+was never affected.
+
+Passing typechecks from before 0.10.17 on a shared remote through `--also` are weaker evidence than they
+look: they may not have checked the files that changed.

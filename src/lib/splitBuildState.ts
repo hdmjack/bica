@@ -18,7 +18,10 @@ import { spawnSync } from 'node:child_process';
  * Nothing about that looks like a configuration problem from the inside. The source on the remote is
  * correct, the commit is correct, git is correct, and the error names a symbol that plainly exists.
  * The first diagnosis was "the sync is broken"; the second was "timestamps are preserved, so the
- * source lands older than the output" -- which measurement later disproved. It is worth one line.
+ * source lands older than the output" -- which measurement disproved for the live session, whose
+ * files arrive stamped with the remote's clock. It is true of the pinned push (`--also`,
+ * `--write-back`, `--detach`), which keeps local mtimes: see `wantsPinnedMtimeRepair`. It is worth
+ * one line.
  */
 
 /** Directory names that hold build output rather than source, when one is ignored. */
@@ -37,7 +40,7 @@ function ignoresBuildState(ignorePaths: readonly string[]): boolean {
 }
 
 /** Ignore rules that name a build-output directory. */
-function ignoredOutputDirs(ignorePaths: readonly string[]): string[] {
+export function ignoredOutputDirs(ignorePaths: readonly string[]): string[] {
   const out: string[] = [];
   for (const raw of ignorePaths) {
     const p = raw.trim().replace(/^!/, '').replace(/^\/+|\/+$/g, '');

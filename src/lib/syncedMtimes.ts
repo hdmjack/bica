@@ -1,4 +1,5 @@
 import { remoteWorkspaceWordForSh, runRemoteScriptOverStdin } from './runRemote';
+import { ignoredOutputDirs } from './splitBuildState';
 
 /**
  * Make a freshly synced file newer than anything already built from an older copy of it.
@@ -34,11 +35,16 @@ import { remoteWorkspaceWordForSh, runRemoteScriptOverStdin } from './runRemote'
 /**
  * Above this many files, the stamping is skipped.
  *
- * A sync this large is a first push or a branch switch, where the build is going to be substantially
- * redone anyway and the list would be a multi-megabyte script. The guard matters because the cure
- * must never be more expensive than the disease it prevents.
+ * A sync this large is a first push or a switch between distant branches, where the list would be a
+ * multi-megabyte script. The guard matters because the cure must never be more expensive than the
+ * disease it prevents.
+ *
+ * It was 2000, on the reasoning that a sync that large redoes most of the build anyway. That holds for
+ * a compiler that rebuilds what it sees changed, and not for `tsc --build`, which trusts timestamps
+ * over everything: the files it was not told about stay "up to date" against output from another
+ * branch, and the run passes without checking them. Twenty thousand paths is about two megabytes.
  */
-export const TOUCH_PATH_LIMIT = 2000;
+export const TOUCH_PATH_LIMIT = 20_000;
 
 /**
  * Files this push sent whose *content* changed, from the itemised output the pinned sync already
@@ -128,6 +134,34 @@ export function wantsMtimeRepair(prep: {
     (prep.toolchain?.length ?? 0) > 0 ||
     prep.buildDir !== undefined ||
     prep.cargoTargetIgnored === true
+  );
+}
+
+/**
+ * Whether a *pinned* push should stamp what it delivered, when nothing else says the project compiles.
+ *
+ * `wantsMtimeRepair` is off for a Node repository because vitest and eslint read content. `tsc --build`
+ * and `tsgo --build` do not: they call a project up to date when its newest input is older than its
+ * output, and never look at the files. When `sync.ignore.paths` leaves a build-output directory on
+ * the remote, that output belongs to whichever checkout built last, and a pinned push (which keeps
+ * each file's local mtime) delivers another branch's source *older* than it. The project is then
+ * "up to date", and the run either passes without checking anything or checks a newer file against
+ * the other branch's declarations and reports an error about an export that is in the source.
+ *
+ * Measured against mini with two worktrees and a two-project `tsc -b`: after tree A was built, tree B
+ * through `bica run … --also …` exited 0 in a second with the remote's `.d.ts` still lacking B's new
+ * export; touching one file in B turned that into `Module has no exported member`. The live session
+ * is not affected, because it delivers files stamped with the remote's clock.
+ */
+export function wantsPinnedMtimeRepair(prep: {
+  artifacts?: readonly unknown[];
+  toolchain?: readonly unknown[];
+  buildDir?: string;
+  cargoTargetIgnored?: boolean;
+  syncIgnorePaths?: readonly string[];
+}): boolean {
+  return (
+    wantsMtimeRepair(prep) || ignoredOutputDirs(prep.syncIgnorePaths ?? []).length > 0
   );
 }
 

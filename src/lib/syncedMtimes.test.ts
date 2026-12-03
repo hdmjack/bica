@@ -7,6 +7,7 @@ import {
   parseTransferredPaths,
   repairSyncedMtimes,
   wantsMtimeRepair,
+  wantsPinnedMtimeRepair,
 } from './syncedMtimes';
 
 /**
@@ -144,6 +145,26 @@ describe('wantsMtimeRepair', () => {
     expect(wantsMtimeRepair({ toolchain: ['ninja'] })).toBe(true);
     expect(wantsMtimeRepair({ buildDir: '~/code/llvm/build' })).toBe(true);
     expect(wantsMtimeRepair({ cargoTargetIgnored: true })).toBe(true);
+  });
+});
+
+describe('wantsPinnedMtimeRepair', () => {
+  it('is on when the sync leaves build output on the remote, which tsc --build trusts over the source', () => {
+    expect(wantsPinnedMtimeRepair({ syncIgnorePaths: ['node_modules', '.git', 'dist'] })).toBe(true);
+    expect(wantsPinnedMtimeRepair({ syncIgnorePaths: ['packages/x/build'] })).toBe(true);
+  });
+
+  it('is off for a repo that ignores no output directory and has no other signal', () => {
+    expect(wantsPinnedMtimeRepair({ syncIgnorePaths: ['node_modules', '.git'] })).toBe(false);
+    expect(wantsPinnedMtimeRepair({})).toBe(false);
+  });
+
+  it('keeps every signal the plain gate has', () => {
+    expect(wantsPinnedMtimeRepair({ toolchain: ['ninja'] })).toBe(true);
+  });
+
+  it('does not change what the live-session notice asks about', () => {
+    expect(wantsMtimeRepair({ syncIgnorePaths: ['dist'] } as never)).toBe(false);
   });
 });
 
