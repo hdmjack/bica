@@ -3,6 +3,27 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.17 — 2026-12-03
+
+### Fixed
+- **A typecheck on a shared remote could pass without checking, or fail on a branch that was right.** Reported
+  from six agents running `bica run … --also …` from separate worktrees against one remote: errors about exports
+  that the branch's own source defined, right after another branch had removed them, and a 24-second typecheck on
+  the branch that removed them. Reproduced against the mini with a two-project `tsc -b`.
+  - **What it was.** `tsc --build` calls a project up to date when its newest input is older than its output.
+    `dist` is ignored by the sync, so it stays on the remote from whichever tree built last, and the pinned push
+    (`--also`, `--write-back`, `--detach`) keeps each file's local mtime, so the next branch's source arrives
+    *older* than that output. The run exited 0 in a second without checking, or checked a newer file against the
+    other branch's declarations. The live session, a plain single `bica run`, was never affected.
+  - **What changed.** A pinned push now stamps the files it delivered with the remote's clock whenever
+    `sync.ignore.paths` leaves a build-output directory (`dist`, `build`, `out`, `lib`, `.next`, `.turbo`) on the
+    remote. That repair already existed, but only for repos with `artifacts:`, a toolchain, a build directory or a
+    Rust target. The limit on how many files it will stamp is 20000, up from 2000; above it, it skips, as before.
+  - **Passing typechecks before this are weaker than they look** when they ran through `--also` on a remote
+    another tree had built. Re-run them.
+  - **Not changed:** a file whose size is unchanged and whose only difference is its time is still not stamped,
+    so a same-size edit that arrives with a branch switch can be skipped. Write-up in `docs/research.md`.
+
 ## 0.10.16 — 2026-12-03
 
 ### Added

@@ -38,7 +38,7 @@ import type { PinnedPushResult } from './pinnedSync';
 import {
   describeMtimeRepair,
   repairSyncedMtimes,
-  wantsMtimeRepair,
+  wantsPinnedMtimeRepair,
 } from './syncedMtimes';
 import { remoteTrustMiseWorkspace } from './runRemote';
 import {
@@ -382,7 +382,7 @@ export async function pinWorkingTree(
   // Before the command, not after: a build tool compares the source it is about to read against the
   // object it already has, so the stamp has to be in place by the time it looks.
   if (
-    wantsMtimeRepair({
+    wantsPinnedMtimeRepair({
       ...prep,
       buildDir: readLocalBicaSettings(prep.repoRoot).buildDir,
     })
