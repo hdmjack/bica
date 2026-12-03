@@ -3,6 +3,22 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.16 — 2026-12-03
+
+### Added
+- **`bica init --from-main` sets up a new git worktree from the main checkout.** `bica.yml` and `.bica/local.yml`
+  are gitignored, so every worktree starts without them, and agents running from several worktrees at once each
+  had to work out that `bica run` was refusing for want of a file and then pass the host and path by hand.
+  - **The errors say so.** A missing `bica.yml` now names the path that is missing, and in a linked worktree whose
+    main checkout has one, says where to copy it from. A missing host says the same when the main checkout's
+    `local.yml` has one.
+  - **`--from-main` copies both files; `--from <checkout>` copies from any checkout.** It never overwrites a file
+    that is already there, and says which it copied, which it kept and which the source did not have.
+  - **Copying `local.yml` points the worktree at the main checkout's remote path.** That is the shared workspace:
+    runs take turns on it under the lease, and each run's push replaces what the other left. The command says so;
+    edit `remotePath` for a workspace of its own. Nothing is copied unless asked for, so a worktree still gets its
+    own default path (named after its folder) until then.
+
 ## 0.10.15 — 2026-12-03
 
 ### Fixed

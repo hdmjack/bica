@@ -7,7 +7,11 @@ import prompts from 'prompts';
 import { checkThisMachine } from './lib/doctorRun';
 import { hasProblem } from './lib/doctor';
 import { ensureBicaIsGitignored } from './lib/gitignore';
-import { writeLocalBicaSettings } from './localBicaSettings';
+import { mainCheckoutOf } from './lib/mainCheckout';
+import {
+  LOCAL_BICA_SETTINGS_RELATIVE,
+  writeLocalBicaSettings,
+} from './localBicaSettings';
 import {
   collectHostAliasesFromSshConfigFile,
   DEFAULT_USER_SSH_CONFIG_PATH,
@@ -345,13 +349,19 @@ export async function ensureBicaWorkspaceOrInteractiveSetup(
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error(
-      `No Bica workspace file found. Create ${BICA_SPEC_FILE} at the repo root (or run \`bica init\` from a TTY).`,
+      `No Bica workspace file found: ${path.join(root, BICA_SPEC_FILE)} does not exist. ` +
+        `Create it, or run \`bica init\` from a TTY.` +
+        copyFromMainHint(root),
     );
   }
 
   console.error(
     warn(`[bica] No ${BICA_SPEC_FILE} at ${root}. Starting interactive setup…`),
   );
+  const hint = copyFromMainHint(root);
+  if (hint !== '') {
+    console.error(dim(hint.trim()));
+  }
   console.error();
   await runSetupWizard(root);
   if (!findBicaSpecPath(root)) {
@@ -361,7 +371,112 @@ export async function ensureBicaWorkspaceOrInteractiveSetup(
   }
 }
 
-export async function cmdInit(): Promise<void> {
+/**
+ * What to say when the config is missing from a linked worktree whose main checkout has it, or the
+ * empty string. Both files are gitignored, so every new worktree starts without them.
+ */
+export function copyFromMainHint(root: string): string {
+  const main = mainCheckoutOf(root);
+  if (main === undefined || findBicaSpecPath(main) === null) {
+    return '';
+  }
+  return (
+    `\nThis is a linked worktree, and the main checkout at ${main} has one. ` +
+    '`bica init --from-main` copies its bica.yml and .bica/local.yml here.'
+  );
+}
+
+export interface CopiedConfig {
+  copied: string[];
+  /** Already present here, so left alone. */
+  kept: string[];
+  /** Not in the source checkout. */
+  absent: string[];
+}
+
+/**
+ * Copies `bica.yml` and `.bica/local.yml` from another checkout, never over a file that is already
+ * there: a worktree that has been set up differently keeps its own.
+ */
+export function copyConfigFrom(source: string, root: string): CopiedConfig {
+  const result: CopiedConfig = { copied: [], kept: [], absent: [] };
+  const spec = findBicaSpecPath(source);
+  const files = [
+    spec?.displayName ?? BICA_SPEC_FILE,
+    LOCAL_BICA_SETTINGS_RELATIVE,
+  ];
+  for (const rel of files) {
+    const from = path.join(source, rel);
+    const to = path.join(root, rel);
+    if (!fs.existsSync(from)) {
+      result.absent.push(rel);
+    } else if (fs.existsSync(to)) {
+      result.kept.push(rel);
+    } else {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to);
+      result.copied.push(rel);
+    }
+  }
+  if (result.copied.length > 0) {
+    ensureBicaIsGitignored(root);
+  }
+  return result;
+}
+
+/** `bica init --from-main` or `--from <checkout>`: copy the setup instead of asking for it again. */
+function copyInitSource(root: string, args: string[]): string | undefined {
+  const i = args.findIndex((a) => a === '--from-main' || a === '--from');
+  if (i === -1) {
+    return undefined;
+  }
+  if (args[i] === '--from-main') {
+    const main = mainCheckoutOf(root);
+    if (main === undefined) {
+      throw new Error(
+        '`bica init --from-main` is for a linked git worktree, and this is not one. ' +
+          'Use `bica init --from <checkout>` to copy from a specific checkout.',
+      );
+    }
+    return main;
+  }
+  const given = args[i + 1];
+  if (given === undefined || given.startsWith('-')) {
+    throw new Error('usage: bica init --from <checkout>   (or --from-main)');
+  }
+  return path.resolve(given);
+}
+
+export async function cmdInit(args: string[] = []): Promise<void> {
   const root = getGitRepoRoot();
-  await runSetupWizard(root);
+  const source = copyInitSource(root, args);
+  if (source === undefined) {
+    await runSetupWizard(root);
+    return;
+  }
+  if (path.resolve(source) === path.resolve(root)) {
+    throw new Error('`bica init --from` names this checkout; nothing to copy.');
+  }
+  const done = copyConfigFrom(source, root);
+  for (const rel of done.copied) {
+    console.error(`${ok('[bica]')} Copied ${rel} from ${source}.`);
+  }
+  for (const rel of done.kept) {
+    console.error(dim(`[bica] ${rel} already exists here; left as it is.`));
+  }
+  for (const rel of done.absent) {
+    console.error(warn(`[bica] ${source} has no ${rel}; nothing to copy.`));
+  }
+  if (done.copied.includes(LOCAL_BICA_SETTINGS_RELATIVE)) {
+    console.error(
+      dim(
+        '[bica] local.yml names a remote path, so this checkout now uses the same remote workspace as ' +
+          `${source}. Runs from the two take turns on it, and each run replaces what the other left. ` +
+          'Edit remotePath in .bica/local.yml for a workspace of its own.',
+      ),
+    );
+  }
+  if (findBicaSpecPath(root) === null) {
+    throw new Error(`Nothing to copy: ${source} has no ${BICA_SPEC_FILE} either.`);
+  }
 }
