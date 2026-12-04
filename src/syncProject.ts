@@ -8,7 +8,10 @@ import * as path from 'node:path';
 import { isPlainObject } from 'es-toolkit';
 import YAML from 'yaml';
 
-import { validateGeneratedPath } from './lib/generatedPaths';
+import {
+  partitionGeneratedPaths,
+  validateGeneratedPath,
+} from './lib/generatedPaths';
 import {
   projectFileRelative,
   syncSessionName,
@@ -223,7 +226,10 @@ export function normalizeToSyncSpecYaml(
   const allValuesArePlainObjects = keys.every((k) => isPlainObject(syncObj[k]));
 
   const returnFlow = parseReturnFlow(doc.returnFlow, sourceLabel);
-  const generated = parseGenerated(doc.generated, sourceLabel);
+  const generated = withUnignoredGeneratedDropped(
+    repoRoot,
+    parseGenerated(doc.generated, sourceLabel),
+  );
   const artifacts = parseArtifacts(doc.artifacts, sourceLabel);
   const toolchain = parseNameList(doc.toolchain, 'toolchain', sourceLabel);
   const env = parseNameList(doc.env, 'env', sourceLabel);
@@ -478,6 +484,41 @@ function parseGeneratedList(
     list.push(validateGeneratedPath(item));
   }
   return list;
+}
+
+/** Declarations already reported, so a command that loads the config twice says it once. */
+const reportedUnignoredGenerated = new Set<string>();
+
+/**
+ * Stop treating a declared generated path as remote-owned once git no longer ignores it here.
+ *
+ * See `partitionGeneratedPaths` for why. Said on stderr, because a declaration that stops applying
+ * should never do so silently: the person who wrote it needs to know it was set aside, and why.
+ */
+function withUnignoredGeneratedDropped(
+  repoRoot: string,
+  generated: { paths: string[]; command?: string; inputs?: string[] },
+): { paths: string[]; command?: string; inputs?: string[] } {
+  if (generated.paths.length === 0) {
+    return generated;
+  }
+  const { kept, dropped } = partitionGeneratedPaths(repoRoot, generated.paths);
+  if (dropped.length === 0) {
+    return generated;
+  }
+  const fresh = dropped.filter(
+    (p) => !reportedUnignoredGenerated.has(`${repoRoot}\0${p}`),
+  );
+  for (const p of fresh) {
+    reportedUnignoredGenerated.add(`${repoRoot}\0${p}`);
+  }
+  if (fresh.length > 0) {
+    process.stderr.write(
+      `[bica] generated: ${fresh.join(', ')} ${fresh.length === 1 ? 'is' : 'are'} not ignored by git in this checkout, ` +
+        'so the sync will not keep remote copies of it. Update generated.paths if the output moved.\n',
+    );
+  }
+  return { ...generated, paths: kept };
 }
 
 /**

@@ -10,6 +10,8 @@ import {
   isNegatedGeneratedPath,
   localGeneratedInputsDigest,
   parseMissing,
+  partitionGeneratedPaths,
+  samplePathForGeneratedPattern,
   validateGeneratedPath,
 } from './generatedPaths';
 
@@ -275,5 +277,90 @@ describe('the digest of what generated output is made from', () => {
 
   it('is null when nothing matches, rather than recording an empty set as generated', () => {
     expect(digest(['nothing/*.svg'])).toBeNull();
+  });
+});
+
+describe('which declared paths are still generated output here', () => {
+  function git(...args: string[]): void {
+    const r = spawnSync('git', args, { cwd: ws, encoding: 'utf8', shell: false });
+    expect(r.status).toBe(0);
+  }
+
+  function write(rel: string, text: string): void {
+    const f = path.join(ws, rel);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  }
+
+  const ICONS = 'ui/src/icons/essentials/Icon*.tsx';
+
+  beforeEach(() => {
+    git('init', '-q');
+  });
+
+  it('keeps a declaration while git ignores it, even though no generated file exists yet', () => {
+    // A fresh clone or a worktree: the rule is there, the output is not. Dropping it here would let
+    // the live session delete the repair's output as fast as it is made.
+    write('ui/src/icons/essentials/.gitignore', 'Icon*.tsx\n!IconSpinner*\n');
+    expect(partitionGeneratedPaths(ws, [ICONS]).dropped).toEqual([]);
+    expect(partitionGeneratedPaths(ws, [ICONS]).kept).toEqual([ICONS]);
+  });
+
+  it('drops a declaration once the rule that ignored it is gone', () => {
+    // The first report: a branch deletes the .gitignore, and the files the remote generated are now
+    // untracked rather than ignored.
+    write('ui/src/icons/essentials/IconSpinner.tsx', '');
+    expect(partitionGeneratedPaths(ws, [ICONS])).toEqual({
+      kept: [],
+      dropped: [ICONS],
+    });
+  });
+
+  it('drops a declaration whose folder the checkout does not have at all', () => {
+    // The second report: a worktree on a branch that moved the icons, with the old declaration copied
+    // in from the main checkout.
+    expect(partitionGeneratedPaths(ws, [ICONS]).dropped).toEqual([ICONS]);
+  });
+
+  it('keeps a plain directory that a directory-only rule ignores', () => {
+    write('.gitignore', 'build-output/\n');
+    expect(partitionGeneratedPaths(ws, ['build-output']).kept).toEqual([
+      'build-output',
+    ]);
+  });
+
+  it('keeps the other declarations when one is dropped, and the re-include with them', () => {
+    write('.gitignore', 'generated/*.json\n');
+    const r = partitionGeneratedPaths(ws, [
+      ICONS,
+      'generated/*.json',
+      '!ui/src/icons/essentials/IconSpinner*.tsx',
+    ]);
+    expect(r.dropped).toEqual([ICONS]);
+    expect(r.kept).toEqual([
+      'generated/*.json',
+      '!ui/src/icons/essentials/IconSpinner*.tsx',
+    ]);
+  });
+
+  it('drops a re-include when nothing it carves out of is left', () => {
+    expect(
+      partitionGeneratedPaths(ws, [ICONS, '!ui/src/icons/essentials/IconSpinner*.tsx']).kept,
+    ).toEqual([]);
+  });
+
+  it('keeps everything when git cannot answer', () => {
+    fs.rmSync(path.join(ws, '.git'), { recursive: true, force: true });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'bica-not-a-repo-'));
+    try {
+      expect(partitionGeneratedPaths(outside, [ICONS]).kept).toEqual([ICONS]);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a pattern it cannot turn into one path', () => {
+    expect(samplePathForGeneratedPattern('out/[ab].ts')).toBeNull();
+    expect(partitionGeneratedPaths(ws, ['out/[ab].ts']).kept).toEqual(['out/[ab].ts']);
   });
 });

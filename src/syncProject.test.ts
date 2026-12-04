@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 
 import {
@@ -35,6 +36,36 @@ generated:
     expect(n.generated?.inputs).toEqual(['ui/src/icons/essentials/assets/*.svg']);
     expect(n.syncIgnorePaths).toContain('ui/src/icons/essentials/Icon*.tsx');
     expect(n.syncIgnorePaths).not.toContain('ui/src/icons/essentials/assets/*.svg');
+  });
+
+  it('stops keeping remote copies of generated output the checkout no longer ignores', () => {
+    // Reported twice: the remote kept 364 Icon*.tsx files in a folder the local tree did not have,
+    // because the declaration protected them whatever git said.
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bica-gen-drop-'));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
+      const doc = YAML.parse(`
+sync:
+  ignore:
+    paths:
+      - node_modules
+generated:
+  paths:
+    - ui/src/icons/essentials/Icon*.tsx
+    - ui/generated/*.json
+`) as unknown;
+      fs.writeFileSync(path.join(repo, '.gitignore'), 'ui/generated/*.json\n');
+      const n = normalizeToSyncSpecYaml(doc, repo, 'bica.yml');
+      expect(n.generated?.paths).toEqual(['ui/generated/*.json']);
+      expect(n.syncIgnorePaths).toContain('ui/generated/*.json');
+      expect(n.syncIgnorePaths).not.toContain('ui/src/icons/essentials/Icon*.tsx');
+      const said = stderr.mock.calls.map((c) => String(c[0])).join('');
+      expect(said).toMatch(/ui\/src\/icons\/essentials\/Icon\*\.tsx is not ignored by git/);
+    } finally {
+      stderr.mockRestore();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('refuses a generated.inputs entry that leaves the workspace', () => {

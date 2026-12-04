@@ -214,3 +214,83 @@ export function localGeneratedInputsDigest(
   }
   return hashed === 0 ? null : hash.digest('hex');
 }
+
+/**
+ * A path the pattern would match, for asking git whether such a file would be ignored.
+ *
+ * `git check-ignore` answers for a path that does not exist, from the rules alone, which is what is
+ * needed: the whole question is about a tree where the generated files are not there. Null when the
+ * pattern has a character class, which cannot be turned into one path without guessing, so that the
+ * caller keeps the declaration instead.
+ */
+export function samplePathForGeneratedPattern(pattern: string): string | null {
+  if (pattern.includes('[')) {
+    return null;
+  }
+  return pattern.replace(/\*+/g, 'bicaprobe').replace(/\?/g, 'x');
+}
+
+/** Whether git, in this checkout, would ignore a file at `rel`: true, false, or null when it cannot say. */
+function gitWouldIgnore(repoRoot: string, rel: string): boolean | null {
+  const asked = spawnSync('git', ['check-ignore', '-q', '--', rel], {
+    cwd: repoRoot,
+    stdio: ['ignore', 'ignore', 'ignore'],
+    shell: false,
+  });
+  if (asked.error !== undefined) {
+    return null;
+  }
+  if (asked.status === 0) {
+    return true;
+  }
+  return asked.status === 1 ? false : null;
+}
+
+/**
+ * Split declared generated paths into those that are still generated output in this checkout and
+ * those that no longer are.
+ *
+ * `generated.paths` protects remote-owned files from the mirroring sync. That protection is only
+ * right while the files are, in this tree, output: ignored by git and so never part of it. A branch
+ * that moves the generator removes the `.gitignore` rule along with the folder, and a declaration
+ * copied from another checkout (`bica init --from-main`) keeps naming the old place. The sync then
+ * left the remote's files in a folder the local tree does not have, and typecheck failed on them
+ * with errors that named nothing in the branch under test -- twice, in two reports, on 364 files.
+ *
+ * Asked of git rather than of the disk, because the disk is exactly what is missing: a fresh clone has
+ * no generated files either, and those must stay protected or the live session deletes them as fast
+ * as the repair produces them. Git's answer comes from the rules, so it is the same either way.
+ *
+ * Anything git cannot answer, and any pattern that cannot be sampled, is kept: the old behaviour
+ * is the safe one when there is nothing to base a change on.
+ */
+export function partitionGeneratedPaths(
+  repoRoot: string,
+  paths: readonly string[],
+): { kept: string[]; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  const positives = paths.filter((p) => !isNegatedGeneratedPath(p));
+  for (const p of positives) {
+    const sample = samplePathForGeneratedPattern(p);
+    if (sample === null) {
+      kept.push(p);
+      continue;
+    }
+    // A rule written `dir/` ignores what is inside `dir`, not a path named `dir` that does not
+    // exist as a directory, so a plain path is also asked about as a folder holding something.
+    const asFile = gitWouldIgnore(repoRoot, sample);
+    const asFolder =
+      asFile === true ? true : gitWouldIgnore(repoRoot, `${sample}/bicaprobe`);
+    if (asFile === null || asFolder === null) {
+      kept.push(p);
+    } else if (asFile || asFolder) {
+      kept.push(p);
+    } else {
+      dropped.push(p);
+    }
+  }
+  // A re-include only means something next to the declaration it carves out of.
+  const negations = paths.filter((p) => isNegatedGeneratedPath(p));
+  return { kept: kept.length > 0 ? [...kept, ...negations] : kept, dropped };
+}
