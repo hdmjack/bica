@@ -602,3 +602,20 @@ was never affected.
 
 Passing typechecks from before 0.10.17 on a shared remote through `--also` are weaker evidence than they
 look: they may not have checked the files that changed.
+
+### `generated:` kept the remote's files after the branch stopped ignoring them (0.10.18)
+
+Two acme-web reports on 2026-12-04 described one symptom: typecheck failing with `TS2307` in
+`ui/src/icons/essentials/`, a folder absent locally and holding 362–364 `Icon*.tsx` files on the remote.
+
+**Cause.** `generated.paths` is merged into the sync's ignore list so the mirror cannot delete what the repair
+makes. The list was a hand-kept copy of a `.gitignore` and nothing compared the two. Master moved the icons to
+`icons/src/essentials`; a worktree created with `bica init --from-main` inherited the old declaration, and the
+other checkout's files survived every sync. Checked on the remote with read-only commands: `ls ui/src/icons/essentials`
+gave 362 files, git on the remote called them `??`.
+
+**Checked against real checkouts:** the old-layout checkouts keep all three declared paths; a master-based
+worktree drops them.
+
+**Fix.** A declared path is protected only while `git check-ignore` says a file there would be ignored, asked
+of the rules so that an absent file still answers.

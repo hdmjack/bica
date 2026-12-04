@@ -3,6 +3,25 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.18 — 2026-12-04
+
+### Fixed
+- **Generated files the remote made stayed there after the branch stopped having a place for them.** Reported
+  twice from acme-web: `bica run pnpm typecheck` failed with `TS2307` inside `ui/src/icons/essentials/`, a
+  folder the local tree did not have, and `ls` on the remote listed 362 to 364 `Icon*.tsx` files in it.
+  - **What it was.** `generated:` in `bica.yml` names output the remote owns, and bica adds those paths to the
+    sync's ignore list so the mirror does not delete them. It never asked git whether the files were still
+    ignored. A branch that deleted the `.gitignore` rule, or a worktree on a branch that had moved the icons
+    to another package and kept the old declaration (`bica init --from-main` copies it), left the remote's
+    files in place for good, and typecheck read them.
+  - **What changed.** A `generated:` path is protected only while git, in this checkout, would ignore a file
+    there. Asked of git's rules rather than of the disk, so a fresh clone with no generated files yet is still
+    protected. A path git does not ignore is left out of the ignore list and the missing-output probe, and
+    bica says so on stderr. If git cannot answer, or the pattern has a character class, the declaration is
+    kept as before.
+  - **Not changed:** files already on the remote are deleted by the next sync, not by this change alone; the
+    first run after upgrading cleans them. A declaration that names the new location is still yours to add.
+
 ## 0.10.17 — 2026-12-03
 
 ### Fixed

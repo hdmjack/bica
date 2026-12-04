@@ -344,6 +344,11 @@ Three things worth knowing:
   pattern would otherwise answer the question on behalf of every file that is genuinely missing.
 - **A probe that cannot run reports nothing missing.** Forcing a repair because a connection blipped
   would be worse than the failure it prevents.
+- **A declaration holds only while git ignores the files.** If this checkout's `.gitignore` rules no longer
+  cover a `generated:` path — the branch moved the generator, or the block was copied from another
+  checkout — bica sets that path aside and says so, rather than keep the remote's old copies in a folder this
+  tree does not have. It asks git's rules, not the disk, so a fresh clone with nothing generated yet is
+  still protected.
 
 **Presence is not freshness.** A pattern like `Icon*.tsx` is satisfied by last week's icons, so an SVG
 added on master — with no lockfile change — leaves the remote one component short and the probe
