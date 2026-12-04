@@ -21,6 +21,10 @@ entries note where a change affects what another version sees.
     kept as before.
   - **Not changed:** files already on the remote are deleted by the next sync, not by this change alone; the
     first run after upgrading cleans them. A declaration that names the new location is still yours to add.
+  - **Looked at and not changed:** the same report said the install check did not reinstall for a package the
+    worktree's lockfile declared. The remote's `ui/node_modules/@float/icons` link was created during that
+    run, so the install did happen; what it lacked was generated output in the new place, which the old
+    declaration did not name. No fix to the install check.
 
 ## 0.10.17 — 2026-12-03
 
