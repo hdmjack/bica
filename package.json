@@ -12,6 +12,7 @@
   "bugs": {
     "url": "https://github.com/hdmjack/bica/issues"
   },
+  "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=22"
   },
@@ -51,10 +52,5 @@
     "eslint": "^10.2.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.5"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/hdmjack/bica.git"
-  },
-  "homepage": "https://github.com/hdmjack/bica#readme"
+  }
 }
