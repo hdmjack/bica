@@ -29,7 +29,7 @@ export const BICA_SPEC_FILE = 'bica.yml';
 export const BICA_WORKSPACE_SPEC_FILE = 'bica-workspace.yml';
 
 /**
- * One Mutagen sync session (written to `.bica/project.yml`). Property names are Mutagen’s sync schema.
+ * One Mutagen sync session (written to `.bica/project-<workspace key>.yml`). Property names are Mutagen’s sync schema.
  */
 export interface WorkspaceSyncSession {
   /** Local repository root. */

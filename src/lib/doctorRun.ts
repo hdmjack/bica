@@ -57,12 +57,7 @@ export function checkThisMachine(): CheckResult[] {
   });
 }
 
-/**
- * What this repository keeps off the remote, or nothing when there is no config to read.
- *
- * Total, like everything else the doctor gathers: a repository without a bica.yml is a case it has to
- * describe rather than fail on.
- */
+/** Build records bica ignored on this repository's behalf, or nothing without a config. */
 function defaultedIgnoresOrEmpty(): readonly string[] {
   try {
     return prepareSyncProjectFile({ verbose: false }).companionRecordsIgnored;
@@ -71,6 +66,12 @@ function defaultedIgnoresOrEmpty(): readonly string[] {
   }
 }
 
+/**
+ * What this repository keeps off the remote, or nothing when there is no config to read.
+ *
+ * Total, like everything else the doctor gathers: a repository without a bica.yml is a case it has to
+ * describe rather than fail on.
+ */
 function ignorePathsOrEmpty(): readonly string[] {
   try {
     return prepareSyncProjectFile({ verbose: false }).syncIgnorePaths;

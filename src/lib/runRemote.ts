@@ -297,9 +297,6 @@ export function tryResolveRemoteWorkspaceAbsolutePath(
 }
 
 /**
- * argv for `ssh -T host <shell> … -c <script>` without sourcing login rc (quiet probe / mkdir).
- */
-/**
  * Run a script on the remote by feeding it to the shell on **stdin**.
  *
  * The argv form (`ssh host zsh -f -c <script>`) cannot carry a multi-line script. ssh joins its
@@ -362,6 +359,9 @@ export function runRemoteScriptOverStdin(
   };
 }
 
+/**
+ * argv for `ssh -T host <shell> … -c <script>` without sourcing login rc (quiet probe / mkdir).
+ */
 export function buildRemoteProbeSshArgv(sshHost: string, script: string): string[] {
   const shell = loginShellFromEnv();
   let runner: string[];
@@ -944,13 +944,6 @@ export function wrapCommandToDieWithConnection(command: string): string {
   );
 }
 
-/**
- * Runs a command on the remote via SSH.
- *
- * Defaults to `zsh -lc` so macOS picks up ~/.zprofile / ~/.zshrc (pnpm, nvm, Homebrew, etc.).
- * Non-macOS remotes: set BICA_LOGIN_SHELL=bash (and optionally BICA_LOGIN_FLAGS=-lc).
- */
-
 /** Hosts whose login shell has been confirmed to exist, so the check costs one probe per host. */
 const confirmedLoginShells = new Map<string, boolean>();
 
@@ -1115,6 +1108,12 @@ export function buildRemoteCommandScript(options: {
   });
 }
 
+/**
+ * Runs a command on the remote via SSH.
+ *
+ * Defaults to `zsh -lc` so macOS picks up ~/.zprofile / ~/.zshrc (pnpm, nvm, Homebrew, etc.).
+ * Non-macOS remotes: set BICA_LOGIN_SHELL=bash (and optionally BICA_LOGIN_FLAGS=-lc).
+ */
 export async function runRemoteCommand(
   sshHost: string,
   remoteWorkspacePath: string,

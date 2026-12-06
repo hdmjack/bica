@@ -155,7 +155,7 @@ export async function ensureRemoteSshHostFromEnvOrPrompt(): Promise<void> {
         hostHint +
         '\nSet the host explicitly:\n' +
         `  export ${REMOTE_HOST_ENV}=<host>\n\n` +
-        'Optional — remote directory (defaults to ~/code/<this repo folder>):\n' +
+        'Optional — remote directory (defaults to ~/code/<your username>/<this repo folder>):\n' +
         '  export BICA_REMOTE_PATH=~/code/my-repo\n\n' +
         'Tip: set up key-based auth once so commands run without a password prompt:\n' +
         '  ssh-copy-id <host>',

@@ -312,15 +312,15 @@ async function repairGeneratedOutput(options: {
   return 0;
 }
 
-/**
- * Runs the remote argv after optional package-manager preflight (install hash / reinstall prompt).
- */
 /** Filled in when a detached command turned out to be over before the launcher let go of it. */
 export interface DetachOutcomeSink {
   exitedEarly?: boolean;
   exitCode?: number;
 }
 
+/**
+ * Runs the remote argv after optional package-manager preflight (install hash / reinstall prompt).
+ */
 export async function runRemoteCommandWithPmHooks(options: {
   /** Where to report a detached run that was already finished; see the early-exit branch below. */
   detachOutcome?: DetachOutcomeSink;

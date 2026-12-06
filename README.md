@@ -94,8 +94,8 @@ pnpm add -g hdmjack/bica
 ```
 
 That is the whole install: it brings its own dependencies and needs no build step. Check it with
-`bica --version`. Pin a version with `pnpm add -g hdmjack/bica#v0.1.0` (or `install.sh --version
-v0.1.0`), and update with the same command naming a later tag.
+`bica --version`. Pin a version with `pnpm add -g hdmjack/bica#v0.10.18` (or `install.sh --version
+v0.10.18`), and update with the same command naming a later tag.
 
 The script adds the preflight the bare command has no room for: it checks Node is new enough before
 installing rather than letting tsx fail later with an error that names a file in `node_modules` and
@@ -682,7 +682,7 @@ compiled at 23:51 from the *previous* copy is newer than it. ninja, make and car
 fingerprinting all compare exactly those two numbers, so they skip the file — not once, but on every
 run after it. The build then reports success over an artifact that does not contain the edit.
 
-A pinned run — `--detach`, `--write-back`, `--ref` — stamps the files it delivered with the remote's
+A pinned run — `--detach`, `--write-back` — stamps the files it delivered with the remote's
 own clock, so they are newer than every object in the tree. Only those files: touching anything else
 would rebuild work that is still good. Only files whose content changed, too, because stamping
 breaks rsync's quick check and a file re-sent purely because bica stamped it must not be stamped
@@ -1174,7 +1174,7 @@ taken over, with a line saying so, because otherwise every hard kill would need 
 | Variable | Purpose |
 | --- | --- |
 | `BICA_SSH_HOST` | SSH target (or TTY prompt) |
-| `BICA_REMOTE_PATH` | Remote workspace path (default `~/code/<repo folder name>`) |
+| `BICA_REMOTE_PATH` | Remote workspace path (default `~/code/<local user>/<repo folder name>`) |
 | `BICA_LOGIN_SHELL` | Remote shell for non-interactive commands (default `zsh`) |
 | `BICA_LOGIN_FLAGS` | Flags for that shell (default `-lc` for zsh) |
 | `BICA_SSH_SHARE` | `0` = give every short ssh call and rsync its own connection, as before. By default they share one connection per host, kept for 60 s after the last use, in a folder under `/tmp` only you can read. The command's own connection is never shared |
@@ -1182,7 +1182,6 @@ taken over, with a line saying so, because otherwise every hard kill would need 
 | `BICA_MAX_RUNS` | How many runs may execute on the remote at once: a number, `auto` (a third of its cores, at least one; the default) or `off` / `0`. See "Too many runs at once" |
 | `BICA_DEBUG` | `1` = print remote script on stderr before `ssh` |
 | `BICA_TUNNEL_DEAD_AFTER` | Seconds a tunnel's forward may go unanswered before ssh gives up (default `60`). Raise it on a link that stalls legitimately |
-| `BICA_SYNC_FLUSH` | `1` = before `bica run`, run `mutagen sync flush` on the primary session so the **remote** finishes catching up to **local** (slower; use if you hit brief sync lag) |
 | `BICA_RETURN_FLOW` | `0` = disable the post-`bica run` rsync that pulls whitelisted artifacts (snapshots, etc.) **remote → local** (see "Return-flow" above) |
 | `BICA_ARTIFACTS` | `0` = do not bring this run's `artifacts:` home: for a run that builds nothing, such as a check or a test run, so an earlier build's binary is not copied again. For a detached run, set it where `bica wait` runs, since that is what copies |
 | `BICA_GIT_SYNC` | `1`/`0` = enable/disable the pre-`bica run` rsync of `.git` **local → remote** (overrides `git.sync` in `bica.yml`; see "Git-dependent commands" above) |

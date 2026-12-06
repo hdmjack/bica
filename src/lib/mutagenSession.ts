@@ -641,7 +641,7 @@ export function mutagenSyncMonitor(sessionName: string): void {
 
 /**
  * Force a sync cycle so the **remote** catches up to **local** (best-effort before `bica run`).
- * Used when `BICA_SYNC_FLUSH=1`; see README. Requires an existing session.
+ * Called before every `bica run`. Requires an existing session.
  */
 export function mutagenSyncFlush(repoRoot: string, sessionName: string): boolean {
   const result = spawnSync(

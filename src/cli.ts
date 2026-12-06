@@ -229,16 +229,17 @@ Remote execution
 
 Running several commands at once
   Separate them with --also. They run concurrently in one remote workspace, against one copy of the
-  files, and each one's output is printed under its own heading:
+  files, and each line of output is prefixed with the command it came from as it arrives:
 
     bica run pnpm lint --also pnpm typecheck --also pnpm test:run
 
   -- is not a separator: it belongs to the program, as it does everywhere else, so
   'bica run cargo run -p x -- 1 1024' passes 1 and 1024 to the binary.
 
-    ===== pnpm-lint =====      <output>
-    ===== pnpm-typecheck ===== <output>
-    ===== pnpm-test-run =====  <output>
+    [bica] Running 3 commands at once: pnpm-lint, pnpm-typecheck, pnpm-test-run
+    [pnpm-lint] <output>
+    [pnpm-test-run] <output>
+    [bica] pnpm-lint finished (exit 0) after 12s
     [bica] exit codes: pnpm-lint=0 pnpm-typecheck=1 pnpm-test-run=0
 
   The run exits non-zero if any command failed, so a caller can branch on one code. Commands that
@@ -364,7 +365,7 @@ Config precedence (no merging)
 
 Environment
   BICA_SSH_HOST                  SSH target (optional: .bica/local.yml, ~/.ssh/config, or prompt)
-  BICA_REMOTE_PATH               Remote workspace path (default ~/code/<repo folder name>)
+  BICA_REMOTE_PATH               Remote workspace path (default ~/code/<local user>/<repo folder name>)
   BICA_LOGIN_SHELL               Remote shell for non-interactive commands (default zsh)
   BICA_LOGIN_FLAGS               Flags for that shell (default -lc for zsh)
   BICA_DEBUG                     Set to 1 to print the remote script on stderr before ssh (env-dump hint: always on TTY; with debug, also when stderr is not a TTY)
@@ -941,19 +942,6 @@ async function cmdTunnel(
   });
 }
 
-/**
- * End the run holding this workspace and drop its lease.
- *
- * Exists because the exit-98 refusal used to have no in-CLI answer. It named the holder precisely and
- * then offered `ssh <host> kill -TERM -<pgid>` -- which asks the reader to reason about process groups,
- * and which a sandboxed caller frequently cannot run at all, so the only remaining option was to wait
- * out a suite whose output nobody was reading any more.
- *
- * Guarded rather than prompted. A cancel is only ever typed on purpose, but the two cases where it
- * would destroy work someone is watching -- a live client, and a run from another machine -- are both
- * knowable from the claim, so they refuse and say what to do instead. `--force` is for when the caller
- * means it.
- */
 async function cmdQueue(): Promise<void> {
   await ensureRemoteSshHostFromEnvOrPrompt();
   const repoRoot = getRepoRoot();
@@ -970,6 +958,19 @@ async function cmdQueue(): Promise<void> {
   );
 }
 
+/**
+ * End the run holding this workspace and drop its lease.
+ *
+ * Exists because the exit-98 refusal used to have no in-CLI answer. It named the holder precisely and
+ * then offered `ssh <host> kill -TERM -<pgid>` -- which asks the reader to reason about process groups,
+ * and which a sandboxed caller frequently cannot run at all, so the only remaining option was to wait
+ * out a suite whose output nobody was reading any more.
+ *
+ * Guarded rather than prompted. A cancel is only ever typed on purpose, but the two cases where it
+ * would destroy work someone is watching -- a live client, and a run from another machine -- are both
+ * knowable from the claim, so they refuse and say what to do instead. `--force` is for when the caller
+ * means it.
+ */
 async function cmdCancel(options: { force: boolean }): Promise<void> {
   await ensureRemoteSshHostFromEnvOrPrompt();
   const repoRoot = getRepoRoot();

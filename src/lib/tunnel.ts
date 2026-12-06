@@ -101,14 +101,6 @@ function requireValue(flag: string, token: string): string {
   return value;
 }
 
-/**
- * Split `bica tunnel`'s own flags from the remote argv.
- *
- * The `--` is mandatory even though the flags all have an `=` form and could in principle be told
- * apart from a command. The remote argv is frequently a `uv run --with …` line of its own flags, and a
- * boundary that has to be inferred is one that can be inferred wrongly -- `bica run` makes the same
- * trade, where everything after the subcommand is argv and nothing else.
- */
 /** Which form of `bica tunnel` an invocation is, before any of it is acted on. */
 export type TunnelInvocation =
   | { kind: 'list' }
@@ -162,6 +154,14 @@ export function tunnelNeedsWorkspace(tail: readonly string[]): boolean {
   return kind === 'start' || kind === 'restart';
 }
 
+/**
+ * Split `bica tunnel`'s own flags from the remote argv.
+ *
+ * The `--` is mandatory even though the flags all have an `=` form and could in principle be told
+ * apart from a command. The remote argv is frequently a `uv run --with …` line of its own flags, and a
+ * boundary that has to be inferred is one that can be inferred wrongly -- `bica run` makes the same
+ * trade, where everything after the subcommand is argv and nothing else.
+ */
 export function parseTunnelArgs(
   tail: readonly string[],
   options: { detachedByGlobals?: boolean } = {},
@@ -489,7 +489,6 @@ export function parseClearedSocketHolders(stdout: string): {
   return { stopped: pick(SOCKET_HOLDER_MARKER), forced: pick(SOCKET_HOLDER_FORCED_MARKER) };
 }
 
-/** Backoff between reconnection attempts: doubles from the first to the cap. */
 /** How long to wait for the old listener to close before re-binding its path anyway. */
 const LISTENER_CLOSE_GRACE_MS = 2_000;
 
@@ -500,6 +499,7 @@ const SOCKET_HOLDER_TERM_TRIES = 20;
 const SOCKET_HOLDER_MARKER = 'bica-socket-held-by';
 const SOCKET_HOLDER_FORCED_MARKER = 'bica-socket-forced';
 
+/** Backoff between reconnection attempts: doubles from the first to the cap. */
 const RECONNECT_FIRST_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 
@@ -531,25 +531,6 @@ function delay(ms: number, stop: { promise: Promise<void> }): Promise<void> {
   });
 }
 
-/**
- * Join a client to its upstream so each side's bytes reach the other, and neither is cut short.
- *
- * The hazard here is end-of-stream, and it cost a day of someone's debugging. `pipe` writes what the
- * destination can take and queues the rest, so a reply larger than a socket's buffer is still in that
- * queue when the sender closes. Destroying the client on the upstream's `close` therefore threw away
- * everything past the buffer: a 22 KB reply arrived as exactly 16,384 bytes -- Node's default
- * high-water mark -- and the client reported it as malformed output from the server, which had in fact
- * sent all of it. Smaller replies fit in one buffer and so were never truncated, which is what kept
- * this hidden.
- *
- * `pipe` already ends the destination when the source ends, and a socket flushes what it has queued
- * before closing. So the correct teardown is to leave the end-of-stream path alone and only intervene
- * on an error.
- *
- * The one asymmetry is deliberate. A client that has gone away cannot be flushed to, so its upstream
- * is destroyed outright rather than left reading a reply nobody will receive; the reverse is the case
- * this function exists to protect.
- */
 export interface ProxiedRequest {
   client: net.Socket;
   upstream: net.Socket;
@@ -571,6 +552,25 @@ export function endRequestsInFlight(requests: Set<ProxiedRequest>): void {
   requests.clear();
 }
 
+/**
+ * Join a client to its upstream so each side's bytes reach the other, and neither is cut short.
+ *
+ * The hazard here is end-of-stream, and it cost a day of someone's debugging. `pipe` writes what the
+ * destination can take and queues the rest, so a reply larger than a socket's buffer is still in that
+ * queue when the sender closes. Destroying the client on the upstream's `close` therefore threw away
+ * everything past the buffer: a 22 KB reply arrived as exactly 16,384 bytes -- Node's default
+ * high-water mark -- and the client reported it as malformed output from the server, which had in fact
+ * sent all of it. Smaller replies fit in one buffer and so were never truncated, which is what kept
+ * this hidden.
+ *
+ * `pipe` already ends the destination when the source ends, and a socket flushes what it has queued
+ * before closing. So the correct teardown is to leave the end-of-stream path alone and only intervene
+ * on an error.
+ *
+ * The one asymmetry is deliberate. A client that has gone away cannot be flushed to, so its upstream
+ * is destroyed outright rather than left reading a reply nobody will receive; the reverse is the case
+ * this function exists to protect.
+ */
 export function joinSockets(client: net.Socket, upstream: net.Socket): void {
   const destroyBoth = (): void => {
     client.destroy();
