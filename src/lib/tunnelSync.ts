@@ -1,6 +1,7 @@
 import { warn } from '../terminalStyle';
 import { RemoteUnreachableError, WorkspaceInUseError } from './pinnedRun';
 import type { AcquiredWorkspace, PinnedTree } from './pinnedRun';
+import type { ClaimOwner } from './remoteClaim';
 
 /** Set on a detached tunnel's child: its parent synced the tree, so the child must not. */
 export const TUNNEL_ALREADY_SYNCED_ENV = 'BICA_TUNNEL_ALREADY_SYNCED';
@@ -41,6 +42,16 @@ export async function syncBeforeTunnel(deps: {
   /** The push a pinned run makes before its command. Called only while the lease is held. */
   pin: () => Promise<PinnedTree>;
   write: (text: string) => void;
+  /**
+   * Whether the run holding the workspace was started from this checkout. Given only for a restart.
+   *
+   * A tunnel is there to be used by this checkout's own runs, and a server with an idle timeout is
+   * started again by whichever of their requests arrives first -- while that run holds the lease. If
+   * the restart waited for the workspace it would wait for the very run that is waiting for it. Held
+   * by a run from here, the workspace already holds this checkout's tree, as that run pushed it, so
+   * there is nothing to sync and the command can start.
+   */
+  holderIsThisCheckout?: (heldBy: ClaimOwner | null) => boolean;
   /** Where to hang the lease release for an exit or a signal mid-sync. Absent in tests. */
   process?: Pick<NodeJS.Process, 'on' | 'removeListener' | 'exit'>;
 }): Promise<number> {
@@ -48,9 +59,16 @@ export async function syncBeforeTunnel(deps: {
   try {
     acquired = deps.acquire();
   } catch (e: unknown) {
+    if (e instanceof WorkspaceInUseError && deps.holderIsThisCheckout?.(e.heldBy) === true) {
+      deps.write(
+        'A run from this checkout holds the workspace, which therefore holds this checkout as that ' +
+          'run pushed it. Starting the command without syncing again.\n',
+      );
+      return 0;
+    }
     if (e instanceof WorkspaceInUseError || e instanceof RemoteUnreachableError) {
       deps.write(`${e.message}\n`);
-      if (e instanceof WorkspaceInUseError) {
+      if (e instanceof WorkspaceInUseError && deps.holderIsThisCheckout === undefined) {
         deps.write(
           `${warn('[bica]')} A tunnel syncs this checkout before it starts, so it waits for the workspace ` +
             'as a run does. Nothing was started; start it again once that run is over.\n',

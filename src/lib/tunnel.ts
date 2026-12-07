@@ -17,9 +17,10 @@ import {
   describeTunnel,
   forwardSocketPathFor,
   removeTunnelRecord,
+  updateTunnelRecord,
   writeTunnelRecord,
 } from './tunnelState';
-import type { RestartMode } from './tunnelState';
+import type { RestartMode, TunnelRecord } from './tunnelState';
 import {
   ForwardStderr,
   LOCAL_SOCKET_CHECK_MS,
@@ -89,7 +90,8 @@ export const TUNNEL_USAGE =
   '                   [--ready-when=<regex>] [--restart=never|on-exit|on-demand] [--detach]\n' +
   '                   -- <command> [args...]\n' +
   '       bica tunnel --list\n' +
-  '       bica tunnel --stop <local-socket>';
+  '       bica tunnel --stop <local-socket>\n' +
+  '       bica tunnel --restart <local-socket>';
 
 const RESTART_MODES: readonly RestartMode[] = ['never', 'on-exit', 'on-demand'];
 
@@ -590,6 +592,59 @@ export interface RunTunnelOptions {
   sshHost: string;
   remoteWorkspacePath: string;
   args: TunnelArgs;
+  /**
+   * Make the workspace match this checkout again, before the command is started a second time.
+   *
+   * Resolves to 0, or to the exit code that says why not: 98 when a run holds the workspace, 96 when
+   * the host cannot be reached. The caller syncs before the first start itself, in front of whoever
+   * typed the command; this is for the starts nobody is watching.
+   */
+  syncBeforeRestart?: () => Promise<number>;
+}
+
+/** What a start has to wait on, or give up on, before the command may run. */
+export type RestartGate =
+  | { proceed: true }
+  | { proceed: false; code: number; reason: string; deferred: boolean };
+
+/**
+ * Sync before every start but the first.
+ *
+ * The first start is synced by whoever typed the command. A later one is made by the tunnel itself,
+ * hours or days on, in a workspace any other checkout's run may have rewritten since: as reported
+ * against 0.10.17, a parser restarted on demand after a weekend exited 1 on a source file the
+ * workspace no longer held, and the tunnel went on being listed as running. `deferred` marks a
+ * workspace that was merely busy, which is not a failure of the command and is not counted as one.
+ */
+export async function gateRestart(options: {
+  startedBefore: boolean;
+  sync: (() => Promise<number>) | undefined;
+  sshHost: string;
+}): Promise<RestartGate> {
+  if (!options.startedBefore || options.sync === undefined) {
+    return { proceed: true };
+  }
+  const code = await options.sync();
+  if (code === 0) {
+    return { proceed: true };
+  }
+  return {
+    proceed: false,
+    code,
+    reason: describeRestartSyncFailure(code, options.sshHost),
+    deferred: code === 98,
+  };
+}
+
+/** Why a sync before a restart did not happen, in the words the tunnel's record and log use. */
+export function describeRestartSyncFailure(code: number, sshHost: string): string {
+  if (code === 98) {
+    return 'a run held the workspace, so this checkout could not be synced before the restart';
+  }
+  if (code === 96) {
+    return `${sshHost} could not be reached to sync this checkout before the restart`;
+  }
+  return `syncing this checkout before the restart failed (exit ${String(code)})`;
 }
 
 /** How long to wait for ssh to bind the forward socket once it has been told to. */
@@ -624,8 +679,9 @@ function pathExists(p: string): boolean {
  * Deliberately holds no workspace lease while it runs. A lease held for the lifetime of a tunnel would
  * block every `bica run` from this checkout for hours, and the audit that wants the tunnel runs tests
  * through `bica run` while using it. The caller syncs the tree, under a lease, before calling this
- * (see `syncTreeForTunnel` in cli.ts), so the command starts on the current source. A restart from
- * `--restart=on-exit|on-demand` does not sync again: it reads whatever the workspace holds by then.
+ * (see `syncTreeForTunnel` in cli.ts), so the command starts on the current source, and every later
+ * start asks for the same through `syncBeforeRestart`: by then another checkout's run may have left
+ * the workspace holding a different tree and different dependencies.
  */
 export async function runTunnel(options: RunTunnelOptions): Promise<number> {
   const { sshHost, args } = options;
@@ -679,6 +735,17 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
   let stopping = false;
   let exitCode = 0;
   let failures = 0;
+  /** Why the start in progress failed, for the record; set where the failure is reported. */
+  let failureReason = '';
+  /**
+   * The start in progress was put off because a run held the workspace, rather than tried and failed.
+   * Not counted towards giving up: ten clients arriving during one long run are not ten failures.
+   */
+  let startDeferred = false;
+  /** The first start is synced by the caller; every one after it syncs here. */
+  let startedBefore = false;
+  /** A tunnel that gave up keeps its record: it says why, and it is what `--restart` rebuilds from. */
+  let keepRecord = false;
   let announcedLease = false;
   /** Said once: the second and third unanswered requests are the same news. */
   let saidNothingAnswers = false;
@@ -995,6 +1062,32 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
 
   /** Start the remote command and get a forward standing on it. Resolves false if that failed. */
   const startSession = async (): Promise<boolean> => {
+    failureReason = '';
+    startDeferred = false;
+    if (startedBefore && options.syncBeforeRestart !== undefined) {
+      write(
+        `${dim('[bica]')} ${dim('Syncing this checkout before starting the command again…')}\n`,
+      );
+    }
+    const gate = await gateRestart({
+      startedBefore,
+      sync: options.syncBeforeRestart,
+      sshHost,
+    });
+    if (stopping) {
+      return false;
+    }
+    if (!gate.proceed) {
+      failureReason = gate.reason;
+      startDeferred = gate.deferred;
+      write(
+        `${warn('[bica]')} Not starting ${args.remoteArgv[0]}: ${gate.reason}. ` +
+          'The workspace may not hold this checkout, so the command was not run in it.\n',
+      );
+      exitCode = gate.code;
+      return false;
+    }
+    startedBefore = true;
     write(
       `${dim('[bica]')} ${dim(`Starting ${args.remoteArgv[0]} on ${sshHost}…`)}\n`,
     );
@@ -1064,9 +1157,11 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
             'answered; nothing was forwarded. Its output is above.\n',
         );
         exitCode = ready.code === 0 ? 1 : ready.code;
+        failureReason = `the remote command exited (${String(ready.code)}) before anything answered`;
         return false;
       }
       if (ready.kind === 'bind-failed') {
+        failureReason = `ssh could not set up the forward to ${sshHost}`;
         write(
           `${warn('[bica]')} ${describeBindFailure({
             forwardPath,
@@ -1075,6 +1170,7 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
           })}\n`,
         );
       } else {
+        failureReason = `nothing answered on ${remoteSocket} within ${String(args.readyTimeoutSeconds)}s`;
         write(
           `${warn('[bica]')} Nothing answered on ${remoteSocket} within ` +
             `${String(args.readyTimeoutSeconds)}s. Stopping the remote command; raise ` +
@@ -1127,6 +1223,17 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
     return true;
   };
 
+  /** Put the outcome of a start where `--list` reads it: the failure, or nothing once it serves. */
+  const noteStartOutcome = (reason: string | undefined): void => {
+    updateTunnelRecord(args.localSocket, process.pid, (current) => {
+      const next = { ...current };
+      delete next.lastFailure;
+      return reason === undefined
+        ? next
+        : { ...next, lastFailure: { at: new Date().toISOString(), reason } };
+    });
+  };
+
   /**
    * Make sure something is serving, starting it if not.
    *
@@ -1146,21 +1253,28 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
         const ok = await startSession();
         if (ok) {
           failures = 0;
+          noteStartOutcome(undefined);
         } else {
-          failures += 1;
+          if (!startDeferred) {
+            failures += 1;
+          }
+          if (!stopping) {
+            noteStartOutcome(failureReason === '' ? 'the command could not be started' : failureReason);
+          }
           if (failures >= MAX_CONSECUTIVE_FAILURES) {
             write(
               `${warn('[bica]')} Gave up after ${String(failures)} attempts that never served a ` +
-                'request. The errors above are from the last one.\n',
+                `request. The errors above are from the last one. \`bica tunnel --restart ${args.localSocket}\` ` +
+                'starts it again.\n',
             );
+            keepRecord = args.restart !== 'never';
             shutdown(exitCode === 0 ? 1 : exitCode);
           } else if (args.restart === 'on-exit') {
             // Eager restart is a loop, so it needs the backoff the on-demand path gets for free from
             // waiting on a client.
-            const backoff = Math.min(
-              RECONNECT_FIRST_DELAY_MS * 2 ** (failures - 1),
-              RECONNECT_MAX_DELAY_MS,
-            );
+            const backoff = startDeferred
+              ? RECONNECT_MAX_DELAY_MS
+              : Math.min(RECONNECT_FIRST_DELAY_MS * 2 ** (failures - 1), RECONNECT_MAX_DELAY_MS);
             write(
               `${dim('[bica]')} ${dim(`Retrying in ${String(Math.round(backoff / 1000))}s…`)}\n`,
             );
@@ -1298,7 +1412,9 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
     terminateLiveRemoteCommand();
     unlinkIfSocket(args.localSocket);
     unlinkIfSocket(forwardPath);
-    removeTunnelRecord(args.localSocket);
+    if (!keepRecord) {
+      removeTunnelRecord(args.localSocket);
+    }
     resolveFinished(code);
     // Leave even if something still holds the loop open.
     //
@@ -1328,7 +1444,9 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
   const onExit = (): void => {
     unlinkIfSocket(args.localSocket);
     unlinkIfSocket(forwardPath);
-    removeTunnelRecord(args.localSocket);
+    if (!keepRecord) {
+      removeTunnelRecord(args.localSocket);
+    }
   };
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
@@ -1372,7 +1490,7 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
       shutdown(1);
       return 1;
     }
-    const record = {
+    const record: TunnelRecord = {
       localSocket: args.localSocket,
       remoteSocket,
       sshHost,
@@ -1380,6 +1498,8 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
       pid: process.pid,
       startedAt: new Date().toISOString(),
       restart: args.restart,
+      readyTimeoutSeconds: args.readyTimeoutSeconds,
+      ...(args.readyWhen === undefined ? {} : { readyWhen: args.readyWhen.source }),
     };
     // Written before anything is serving, so `--list` and `--stop` can see a tunnel that is still
     // starting. What says it is *usable* is the readiness stamp added below.
@@ -1435,7 +1555,10 @@ export async function runTunnel(options: RunTunnelOptions): Promise<number> {
       clearInterval(socketWatch);
     };
     recordReady = () => {
-      writeTunnelRecord({ ...record, readyAt: new Date().toISOString() });
+      updateTunnelRecord(args.localSocket, process.pid, (current) => ({
+        ...current,
+        readyAt: new Date().toISOString(),
+      }));
     };
     // Started eagerly even in on-demand mode: `--ready-timeout` is a promise that "tunnel up" means
     // ready, and the first client should not be the one that discovers the command was unrunnable.

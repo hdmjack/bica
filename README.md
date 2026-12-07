@@ -1035,10 +1035,23 @@ from the old files, under the socket name the edited source asked for, and it an
 code. In the report that found this, a parser spun at full CPU in a loop the local copy had already
 fixed.
 
-What still reads a moving tree: a later `bica run` syncs over the workspace a tunnel's server is using,
-and a `--restart=on-exit` or `on-demand` restart starts the command again without syncing. A server
-that loads its source at startup is unaffected by the first; the second reads whatever the workspace
-holds at that moment.
+**A restart syncs too, and checks what is installed.** When the tunnel starts its command again
+(`--restart=on-exit` or `on-demand`), it pushes the checkout first, as at the first start, and
+reinstalls if the workspace was last installed from a different lockfile. Another checkout's run into
+the same workspace changes both, and a server restarted there would otherwise run against that
+checkout's files. The install check covers the first start as well: it does not depend on the command
+being `pnpm`, as it does for `bica run`.
+
+Two cases where a restart does not sync:
+
+- **A run from this checkout holds the workspace.** The command starts without syncing, because the
+  workspace already holds this checkout's tree as that run pushed it. This is the usual case: a test
+  run calling a server that had gone idle.
+- **A run from another checkout holds it.** The command is not started and the client is refused at
+  once. The tunnel stays up and tries again for the next client.
+
+What still reads a moving tree: a later `bica run` syncs over the workspace a tunnel's server is using.
+A server that loads its source at startup is unaffected.
 
 **Readiness is an answer, not a file.** A socket file at the remote path proves nothing: a server that
 loads a language model takes twenty seconds to bind, and a file left by a previous server that was
@@ -1163,8 +1176,23 @@ connection open to the remote, which is why a server there can still be alive lo
 that started it. The record itself is kept, because that is what a restart is rebuilt from.
 
 `bica tunnel --restart <local-socket>` starts a recorded tunnel again with the same host, paths,
-command and restart mode. The record holds the whole invocation, so reviving a tunnel does not mean
-finding the `uv run --with …` line that started it.
+command, readiness options and restart mode. The record holds the whole invocation, so reviving a
+tunnel does not mean finding the `uv run --with …` line that started it. It replaces a tunnel that is
+still running, which is the one command for a tunnel that is up and serving nothing. The checkout is
+synced before the old tunnel is stopped, so a refused sync leaves the old one as it was.
+
+**A tunnel whose command cannot start says so in `--list`.** Such a tunnel is still a live process
+holding its socket for the next client, so a pid alone says nothing:
+
+```
+  /tmp/parser.sock → mini:/tmp/parser.sock (pid 4821, started 4310m ago, restart=on-demand) log ~/.bica/tunnels/fec2….log
+      NOT SERVING: the last start failed at 2026-12-07 11:41: the remote command exited (1) before anything answered
+```
+
+The line goes when a start next serves. A tunnel that gives up after ten failed starts in a row keeps
+its record, with the reason, so `--restart` can still rebuild it.
+
+`bica tunnel --stop` removes the record, and prints the command that starts the tunnel again.
 
 **One tunnel per local socket.** Each records itself under `~/.bica/tunnels`, keyed by a digest of the
 path it serves, and a second start against a live one is refused with that tunnel named rather than

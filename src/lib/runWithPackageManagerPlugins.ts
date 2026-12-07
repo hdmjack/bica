@@ -312,6 +312,106 @@ async function repairGeneratedOutput(options: {
   return 0;
 }
 
+
+/**
+ * Install on the remote when the workspace's dependencies are not this checkout's.
+ *
+ * The record of what a workspace last installed lives on the remote, beside the leases, so it answers
+ * for whichever checkout wrote there last. The caller must hold the workspace lease: nothing else
+ * stops two installs meeting in one `node_modules`.
+ */
+export async function ensureRemoteInstall(options: {
+  plugin: PackageManagerPlugin;
+  repoRoot: string;
+  sshHost: string;
+  remoteWorkspacePath: string;
+  /** Run id of the lease the caller holds; the remote confirms it still holds it after the install. */
+  assertRunId?: string;
+  claimPathExpr?: string;
+}): Promise<{ code: number; ran: boolean }> {
+  const { plugin, repoRoot, sshHost, remoteWorkspacePath } = options;
+  const localFingerprint = plugin.readLocalFingerprint(repoRoot);
+  const { initial, drift } = compareFingerprints({
+    local: localFingerprint,
+    remote: readRemoteInstallRecord(
+      sshHost,
+      remoteWorkspacePath,
+      plugin.id,
+      undefined,
+      plugin.installedPath,
+    ),
+  });
+  if (!initial && !drift) {
+    return { code: 0, ran: false };
+  }
+  process.stderr.write(
+    initial
+      ? `[bica] No remote install recorded yet (${plugin.id}); running ${plugin.remoteInstallCommand}.\n`
+      : `[bica] The remote workspace last installed from a different lockfile (${plugin.id}); reinstalling.\n`,
+  );
+  // No local lock around this. The remote workspace is leased by the caller, so a second run against
+  // it exits 98 without reaching an install, and one against a different workspace was never
+  // something a lock keyed on this checkout could see. Contention on the shared pnpm store between
+  // workspaces is pnpm's own store locking to handle.
+  const code = await runRemoteCommand(
+    sshHost,
+    remoteWorkspacePath,
+    plugin.remoteInstallCommand,
+    repoRoot,
+    {
+      assertRunId: options.assertRunId,
+      claimPathExpr: options.claimPathExpr,
+      queue: false,
+    },
+  );
+  if (code !== 0) {
+    maybeWriteCredentialsHint(plugin);
+    return { code, ran: true };
+  }
+  if (localFingerprint !== null) {
+    writeRemoteInstallRecord(sshHost, remoteWorkspacePath, plugin.id, localFingerprint);
+  }
+  return { code: 0, ran: true };
+}
+
+/**
+ * Bring a workspace's dependencies up to date for a command no package manager claims by name.
+ *
+ * `bica run` picks the install check from the command's first word, which is right for `pnpm test`
+ * and finds nothing for a tunnel's `node server.mjs` -- so a tunnel started, or restarted, in a
+ * workspace another checkout had installed into ran against that checkout's `node_modules`. Every
+ * package manager this repository uses is checked instead. The caller must hold the workspace lease.
+ */
+export async function ensureRemoteInstallsForWorkspace(options: {
+  repoRoot: string;
+  sshHost: string;
+  remoteWorkspacePath: string;
+  /** The directory was made just now, so whatever any record says, nothing is installed in it. */
+  workspaceCreated: boolean;
+  assertRunId?: string;
+  claimPathExpr?: string;
+}): Promise<number> {
+  const { repoRoot, sshHost, remoteWorkspacePath } = options;
+  const active = resolveActivePackageManagerPlugins(repoRoot, resolveBicaPluginConfig(repoRoot));
+  for (const plugin of active) {
+    if (options.workspaceCreated) {
+      clearRemoteInstallRecord(sshHost, remoteWorkspacePath, plugin.id);
+    }
+    const { code } = await ensureRemoteInstall({
+      plugin,
+      repoRoot,
+      sshHost,
+      remoteWorkspacePath,
+      assertRunId: options.assertRunId,
+      claimPathExpr: options.claimPathExpr,
+    });
+    if (code !== 0) {
+      return code;
+    }
+  }
+  return 0;
+}
+
 /** Filled in when a detached command turned out to be over before the launcher let go of it. */
 export interface DetachOutcomeSink {
   exitedEarly?: boolean;
@@ -412,58 +512,19 @@ export async function runRemoteCommandWithPmHooks(options: {
 
   if (plugin) {
     const isInstall = candidates.some((argv) => plugin.isInstallArgv(argv));
-    const localFingerprint = plugin.readLocalFingerprint(repoRoot);
-    const compared = isInstall
-      ? { initial: false, drift: false }
-      : compareFingerprints({
-          local: localFingerprint,
-          remote: readRemoteInstallRecord(
-            config.sshHost,
-            config.remoteWorkspacePath,
-            plugin.id,
-            undefined,
-            plugin.installedPath,
-          ),
-        });
-    const initial = compared.initial;
-    const lockfileDrift = compared.drift;
-
-    if (initial || lockfileDrift) {
-      process.stderr.write(
-        initial
-          ? `[bica] No remote install recorded yet (${plugin.id}); running ${plugin.remoteInstallCommand}.\n`
-          : `[bica] The remote workspace last installed from a different lockfile (${plugin.id}); reinstalling.\n`,
-      );
-      // No local lock around this. The remote workspace is leased for the whole run -- taken in
-      // `cmdRun` before anything syncs, released in its `finally` -- so a second run against this
-      // workspace exits 98 without reaching an install, and a run against a *different* workspace was
-      // never something a lock keyed on this checkout could see anyway. The lock that used to be here
-      // could therefore only ever wait on something that cannot happen, at the cost of a 30-minute
-      // stall if its file were ever left behind. Contention on the shared pnpm store between
-      // different workspaces is pnpm's own store locking to handle, not bica's.
-      const installCode = await runRemoteCommand(
-        config.sshHost,
-        config.remoteWorkspacePath,
-        plugin.remoteInstallCommand,
-        repoRoot,
-        {
+    // The user's own command is the install; running one in front of it would install twice.
+    const install = isInstall
+      ? { code: 0, ran: false }
+      : await ensureRemoteInstall({
+          plugin,
+          repoRoot,
+          sshHost: config.sshHost,
+          remoteWorkspacePath: config.remoteWorkspacePath,
           assertRunId: options.assertRunId,
           claimPathExpr: options.claimPathExpr,
-          queue: false,
-        },
-      );
-      if (installCode !== 0) {
-        maybeWriteCredentialsHint(plugin);
-        return installCode;
-      }
-      if (localFingerprint !== null) {
-        writeRemoteInstallRecord(
-          config.sshHost,
-          config.remoteWorkspacePath,
-          plugin.id,
-          localFingerprint,
-        );
-      }
+        });
+    if (install.code !== 0) {
+      return install.code;
     }
 
     if (!isInstall) {
@@ -475,7 +536,7 @@ export async function runRemoteCommandWithPmHooks(options: {
         paths: options.generatedPaths ?? [],
         inputs: options.generatedInputs ?? [],
         command: options.generatedCommand,
-        installRan: initial || lockfileDrift,
+        installRan: install.ran,
         assertRunId: options.assertRunId,
         claimPathExpr: options.claimPathExpr,
       });

@@ -136,6 +136,13 @@ export const WORKSPACE_IN_USE_EXIT = 98;
 /** Thrown when the workspace is already leased. Carries the exit code so callers need not parse text. */
 export class WorkspaceInUseError extends Error {
   readonly exitCode = WORKSPACE_IN_USE_EXIT;
+  constructor(
+    message: string,
+    /** Who holds it, as the claim says; null when the claim could not be read. */
+    readonly heldBy: ClaimOwner | null = null,
+  ) {
+    super(message);
+  }
 }
 
 /**
@@ -210,6 +217,7 @@ export function acquireWorkspace(options: {
         'Syncing into it would overwrite that run\'s files, so neither result would be trustworthy. ' +
         'Wait for it to finish, or run from a checkout with a different remotePath.' +
         howToEndHolder(result, options.sshHost),
+      result.heldBy,
     );
   }
   // Once, because a run can give the workspace back before it is over -- see stageHome.ts -- and the

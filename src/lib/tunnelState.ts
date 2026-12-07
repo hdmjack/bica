@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { shellSingleQuote } from '../shellQuote';
 import { isProcessAlive } from './fileLock';
 import { tunnelStateDir } from './workspacePaths';
 
@@ -37,6 +38,24 @@ export interface TunnelRecord {
   /** Where a detached tunnel's output goes; absent when it runs in the foreground. */
   logPath?: string;
   restart: RestartMode;
+  /** `--ready-timeout` and `--ready-when` as given, so `--restart` rebuilds the tunnel it replaces. */
+  readyTimeoutSeconds?: number;
+  readyWhen?: string;
+  /**
+   * The last attempt to start the remote command, while nothing has served since.
+   *
+   * A tunnel whose command cannot start is still a live process holding its socket, waiting to try
+   * again for the next client, and a live process was all `--list` asked about. So one whose restart
+   * had exited 1 in a workspace that no longer held its source was listed as running for three days
+   * while every client timed out, and the only word of it was in the tunnel's own log. Cleared by the
+   * next start that serves.
+   */
+  lastFailure?: TunnelStartFailure;
+}
+
+export interface TunnelStartFailure {
+  at: string;
+  reason: string;
 }
 
 export type RestartMode = 'never' | 'on-exit' | 'on-demand';
@@ -90,6 +109,25 @@ export function writeTunnelRecord(record: TunnelRecord): void {
     recordPathFor(record.localSocket),
     `${JSON.stringify(record, null, 2)}\n`,
   );
+}
+
+/**
+ * Change the record a running tunnel keeps about itself, leaving the fields it does not name.
+ *
+ * Read and rewritten rather than written from memory: a detached tunnel's parent adds the log path
+ * after the tunnel has written its own record. Does nothing unless the record is still `pid`'s, so a
+ * tunnel on its way out cannot write back a record its replacement has taken.
+ */
+export function updateTunnelRecord(
+  localSocket: string,
+  pid: number,
+  change: (record: TunnelRecord) => TunnelRecord,
+): void {
+  const current = readTunnelRecord(localSocket);
+  if (current === null || current.pid !== pid) {
+    return;
+  }
+  writeTunnelRecord(change(current));
 }
 
 export function removeTunnelRecord(localSocket: string): void {
@@ -175,7 +213,55 @@ export function describeTunnel(record: TunnelRecord, alive: boolean): string {
   if (record.logPath !== undefined) {
     bits.push(`log ${record.logPath}`);
   }
-  return bits.join(' ');
+  const line = bits.join(' ');
+  if (record.lastFailure === undefined) {
+    return line;
+  }
+  const when = localMinute(record.lastFailure.at);
+  return (
+    `${line}\n      ` +
+    (alive
+      ? `NOT SERVING: the last start failed at ${when}: ${record.lastFailure.reason}`
+      : `Its last start failed at ${when}: ${record.lastFailure.reason}`)
+  );
+}
+
+/** `2026-12-07 11:41` in this machine's time, which is the clock the tunnel's log is written in. */
+function localMinute(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) {
+    return iso;
+  }
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${String(at.getFullYear())}-${two(at.getMonth() + 1)}-${two(at.getDate())} ` +
+    `${two(at.getHours())}:${two(at.getMinutes())}`
+  );
+}
+
+/**
+ * The command line that starts this tunnel again, for when its record is about to go.
+ *
+ * `--stop` removes the record, and the record was the only place the invocation was kept. A tunnel
+ * stopped in order to be replaced then had to be rebuilt from an old `ps` listing.
+ */
+export function tunnelStartCommand(record: TunnelRecord): string {
+  // Quoted only where a shell needs it, so the usual line reads as it was typed.
+  const word = (w: string): string => (/^[\w/.:=@%+,-]+$/.test(w) ? w : shellSingleQuote(w));
+  const flag = (name: string, value: string): string => word(`--${name}=${value}`);
+  return [
+    'bica tunnel',
+    flag('local', record.localSocket),
+    flag('remote', record.remoteSocket),
+    ...(record.readyTimeoutSeconds === undefined
+      ? []
+      : [flag('ready-timeout', String(record.readyTimeoutSeconds))]),
+    ...(record.readyWhen === undefined ? [] : [flag('ready-when', record.readyWhen)]),
+    flag('restart', record.restart),
+    ...(record.logPath === undefined ? [] : ['--detach']),
+    '--',
+    ...record.remoteArgv.map(word),
+  ].join(' ');
 }
 
 /**

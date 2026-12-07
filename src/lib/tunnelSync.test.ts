@@ -170,3 +170,54 @@ describe('takeTunnelSyncDue', () => {
     expect(env[TUNNEL_ALREADY_SYNCED_ENV]).toBeUndefined();
   });
 });
+
+describe('a restart while a run holds the workspace', () => {
+  const heldBy = { runId: '4242', host: 'laptop', pid: 4242 };
+  const busy = (): never => {
+    throw new WorkspaceInUseError('This remote workspace is in use by run 4242.', heldBy);
+  };
+
+  it('starts without syncing when the run is from this checkout: the workspace already holds its tree', async () => {
+    const out: string[] = [];
+    let pinned = false;
+    let asked: unknown;
+    const code = await syncBeforeTunnel({
+      acquire: busy,
+      pin: () => {
+        pinned = true;
+        return Promise.resolve({ ok: false, code: 1 });
+      },
+      write: (t) => out.push(t),
+      holderIsThisCheckout: (holder) => {
+        asked = holder;
+        return true;
+      },
+    });
+    expect(code).toBe(0);
+    expect(pinned).toBe(false);
+    expect(asked).toEqual(heldBy);
+    expect(out.join('')).toContain('A run from this checkout holds the workspace');
+  });
+
+  it('is refused with 98 when the run is from another checkout, whose tree the workspace holds', async () => {
+    const out: string[] = [];
+    const code = await syncBeforeTunnel({
+      acquire: busy,
+      pin: () => Promise.resolve({ ok: false, code: 1 }),
+      write: (t) => out.push(t),
+      holderIsThisCheckout: () => false,
+    });
+    expect(code).toBe(98);
+    // The advice to start the tunnel again is for somebody at a terminal, and nobody is.
+    expect(out.join('')).not.toContain('Nothing was started');
+  });
+
+  it('never lets a first start through on those grounds: it is refused where it can be read', async () => {
+    const code = await syncBeforeTunnel({
+      acquire: busy,
+      pin: () => Promise.resolve({ ok: false, code: 1 }),
+      write: () => {},
+    });
+    expect(code).toBe(98);
+  });
+});

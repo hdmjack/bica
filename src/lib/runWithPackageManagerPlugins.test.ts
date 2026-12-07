@@ -14,6 +14,7 @@ import { installRecordPathExpr } from './remoteInstallState';
 import { CONNECTION_LOST_EXIT } from './connectionLoss';
 import {
   aggregateExitCode,
+  ensureRemoteInstallsForWorkspace,
   runRemoteCommandWithPmHooks,
 } from './runWithPackageManagerPlugins';
 import type { PrepareResult } from '../syncProject';
@@ -643,5 +644,90 @@ describe('one exit code for several commands', () => {
   it('is unchanged for runs where nothing dropped', () => {
     expect(aggregateExitCode([0, 0])).toBe(0);
     expect(aggregateExitCode([0, 1])).toBe(1);
+  });
+});
+
+describe('the install check for a command no package manager claims by name', () => {
+  const runRemote = vi.mocked(runRemoteCommand);
+
+  beforeEach(() => {
+    remoteFiles.clear();
+    runRemote.mockReset();
+    runRemote.mockImplementation(fakeRemoteCommand);
+  });
+
+  const workspace = (repoRoot: string, workspaceCreated = false) => ({
+    repoRoot,
+    sshHost: 'test-host',
+    remoteWorkspacePath: '/remote/repo',
+    workspaceCreated,
+  });
+
+  // As reported against 0.10.17: a tunnel's `node server.mts`, restarted in a workspace another
+  // checkout had installed into, failed on a package this checkout's lockfile asks for.
+  it('reinstalls for a tunnel when another checkout installed a different lockfile there', async () => {
+    const repoRoot = makeTempRepo();
+    try {
+      writePnpmWorkspace(repoRoot, "lockfileVersion: '9.0'\n");
+      recordRemoteInstall('the-other-checkouts-lockfile');
+
+      expect(await ensureRemoteInstallsForWorkspace(workspace(repoRoot))).toBe(0);
+
+      expect(runRemote).toHaveBeenCalledTimes(1);
+      expect(runRemote.mock.calls[0]?.[2]).toBe(pnpmPackageManagerPlugin.remoteInstallCommand);
+      expect(remoteRecord()).toBe(pnpmPackageManagerPlugin.readLocalFingerprint(repoRoot));
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs nothing when the workspace is already installed from this lockfile', async () => {
+    const repoRoot = makeTempRepo();
+    try {
+      writePnpmWorkspace(repoRoot, "lockfileVersion: '9.0'\n");
+      recordRemoteInstall(pnpmPackageManagerPlugin.readLocalFingerprint(repoRoot)!);
+
+      expect(await ensureRemoteInstallsForWorkspace(workspace(repoRoot))).toBe(0);
+      expect(runRemote).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs nothing in a repository with no package manager to install for', async () => {
+    const repoRoot = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repoRoot, 'bica.yml'), BICA_YML, 'utf8');
+      expect(await ensureRemoteInstallsForWorkspace(workspace(repoRoot))).toBe(0);
+      expect(runRemote).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('hands back the install\'s exit code when it fails, and records nothing', async () => {
+    const repoRoot = makeTempRepo();
+    try {
+      writePnpmWorkspace(repoRoot, "lockfileVersion: '9.0'\n");
+      runRemote.mockImplementation(() => Promise.resolve(7));
+
+      expect(await ensureRemoteInstallsForWorkspace(workspace(repoRoot))).toBe(7);
+      expect(remoteRecord()).toBeNull();
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not believe a record for a workspace that was only just created', async () => {
+    const repoRoot = makeTempRepo();
+    try {
+      writePnpmWorkspace(repoRoot, "lockfileVersion: '9.0'\n");
+      recordRemoteInstall(pnpmPackageManagerPlugin.readLocalFingerprint(repoRoot)!);
+
+      expect(await ensureRemoteInstallsForWorkspace(workspace(repoRoot, true))).toBe(0);
+      expect(runRemote).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
   });
 });

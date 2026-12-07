@@ -15,6 +15,8 @@ import {
   recordPathFor,
   removeTunnelRecord,
   tunnelLogPathFor,
+  tunnelStartCommand,
+  updateTunnelRecord,
   writeTunnelRecord,
 } from './tunnelState';
 
@@ -275,5 +277,95 @@ describe('a record says whether the tunnel is merely bound or actually serving',
     const after = readTunnelRecord('/tmp/parser.sock');
     expect(after?.readyAt).toBe(when);
     expect(after?.logPath).toBe('/tmp/x.log');
+  });
+});
+
+describe('a tunnel whose command cannot start says so where --list reads it', () => {
+  const realHome = process.env.HOME;
+  beforeEach(() => {
+    fs.rmSync(HOME, { force: true, recursive: true });
+    fs.mkdirSync(HOME, { recursive: true });
+    process.env.HOME = HOME;
+  });
+  afterEach(() => {
+    if (realHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = realHome;
+    }
+    fs.rmSync(HOME, { force: true, recursive: true });
+  });
+
+  const failure = {
+    at: new Date(2026, 11, 7, 11, 41, 52).toISOString(),
+    reason: 'the remote command exited (1) before anything answered',
+  };
+
+  it('lists a live tunnel with a failed start as not serving, with when and why', () => {
+    const line = describeTunnel(record({ lastFailure: failure, logPath: '/tmp/t.log' }), true);
+    expect(line).toContain(`pid ${String(process.pid)}`);
+    expect(line).toContain('NOT SERVING: the last start failed at 2026-12-07 11:41');
+    expect(line).toContain('the remote command exited (1)');
+    expect(line).toContain('log /tmp/t.log');
+  });
+
+  it('says the same of one that gave up, which is no longer running', () => {
+    const line = describeTunnel(record({ pid: 2 ** 30, lastFailure: failure }), false);
+    expect(line).toContain('not running');
+    expect(line).toContain('Its last start failed at 2026-12-07 11:41');
+  });
+
+  it('says nothing extra about a tunnel with no failed start', () => {
+    expect(describeTunnel(record(), true)).not.toContain('\n');
+  });
+
+  it('changes one field of the record and keeps the rest, the log path included', () => {
+    writeTunnelRecord(record({ logPath: '/tmp/t.log', readyAt: 'earlier' }));
+    updateTunnelRecord('/tmp/parser.sock', process.pid, (r) => ({ ...r, lastFailure: failure }));
+    const after = readTunnelRecord('/tmp/parser.sock');
+    expect(after?.lastFailure).toEqual(failure);
+    expect(after?.logPath).toBe('/tmp/t.log');
+    expect(after?.readyAt).toBe('earlier');
+  });
+
+  it('does not write over a record another process has taken', () => {
+    writeTunnelRecord(record({ pid: 2 ** 30 }));
+    updateTunnelRecord('/tmp/parser.sock', process.pid, (r) => ({ ...r, lastFailure: failure }));
+    expect(readTunnelRecord('/tmp/parser.sock')?.lastFailure).toBeUndefined();
+  });
+
+  it('does not bring back a record that has been removed', () => {
+    updateTunnelRecord('/tmp/parser.sock', process.pid, (r) => ({ ...r, lastFailure: failure }));
+    expect(readTunnelRecord('/tmp/parser.sock')).toBeNull();
+  });
+});
+
+describe('the line that starts a stopped tunnel again', () => {
+  it('rebuilds the invocation from the record, flags and command', () => {
+    expect(
+      tunnelStartCommand(
+        record({
+          remoteArgv: ['node', '--no-warnings', 'tools/parser.mts'],
+          readyTimeoutSeconds: 90,
+          logPath: '/tmp/t.log',
+        }),
+      ),
+    ).toBe(
+      'bica tunnel --local=/tmp/parser.sock --remote=/tmp/parser.sock --ready-timeout=90 ' +
+        '--restart=on-demand --detach -- node --no-warnings tools/parser.mts',
+    );
+  });
+
+  it('quotes what a shell would otherwise split or expand, and only that', () => {
+    const line = tunnelStartCommand(
+      record({
+        remoteArgv: ['node', '-e', "import('./a b.mts')"],
+        readyWhen: 'PARSER READY',
+        restart: 'never',
+      }),
+    );
+    expect(line).toContain("'--ready-when=PARSER READY'");
+    expect(line).toContain(`-- node -e 'import('\\''./a b.mts'\\'')'`);
+    expect(line).not.toContain('--detach');
   });
 });

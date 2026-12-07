@@ -28,6 +28,7 @@ import {
   splitParallelCommands,
 } from './lib/commandSeparator';
 import { cmdLogs, cmdRuns, cmdWait } from './lib/detachedCommands';
+import { markRunHere, runIsFromThisCheckout, unmarkRunHere } from './lib/runsHere';
 import { CONNECTION_LOST_EXIT } from './lib/connectionLoss';
 import { followRun } from './lib/followRun';
 import { reportArtifactPull } from './lib/reportArtifacts';
@@ -63,9 +64,9 @@ import {
   readTunnelRecord,
   removeTunnelRecord,
   tunnelLogPathFor,
-  writeTunnelRecord,
+  tunnelStartCommand,
+  updateTunnelRecord,
 } from './lib/tunnelState';
-import type { TunnelRecord } from './lib/tunnelState';
 import {
   removeLiveRunMarker,
   endLeftoverRunSyncs,
@@ -136,7 +137,10 @@ import {
   parseQueueStatus,
   resolveQueueLimit,
 } from './lib/runQueue';
-import { runRemoteCommandWithPmHooks } from './lib/runWithPackageManagerPlugins';
+import {
+  ensureRemoteInstallsForWorkspace,
+  runRemoteCommandWithPmHooks,
+} from './lib/runWithPackageManagerPlugins';
 import type { DetachOutcomeSink } from './lib/runWithPackageManagerPlugins';
 import { dim, remoteExitStatusLine, syncRemoteTarget, warn } from './terminalStyle';
 import {
@@ -333,13 +337,15 @@ Long-lived remote processes
                               a warm-up -- because no probe can tell that apart from a working
                               server: the kernel queues connections either way. Without it, bica
                               says so when a request goes unanswered for 20s.
-  tunnel --list               Tunnels that have recorded themselves, live ones first. Also removes
-                              the socket a killed tunnel left behind, so clients see no server
-                              rather than a refused connection.
-  tunnel --stop <local.sock>  Stop the tunnel serving that path and clear its record.
+  tunnel --list               Tunnels that have recorded themselves, live ones first, and whether
+                              each one's last start failed. Also removes the socket a killed tunnel
+                              left behind, so clients see no server rather than a refused connection.
+  tunnel --stop <local.sock>  Stop the tunnel serving that path and clear its record. Prints the
+                              command that starts it again.
   tunnel --restart <local.sock>
                               Start a recorded tunnel again with the same host, paths, command and
-                              restart mode -- for one that was killed rather than stopped.
+                              options, replacing it if it is still running -- for one that was
+                              killed, or one that is up and serving nothing.
 
 Plugins
   credentials sync [id...]    Run enabled credentials plugins. With ids, only those plugins (must
@@ -679,31 +685,52 @@ async function cmdTunnelRestart(localSocket: string): Promise<void> {
         'Start one with `bica tunnel --local=… --remote=… -- <command>`.',
     );
   }
+  // Synced first, while the old tunnel is still up: a sync that is refused -- a run holds the
+  // workspace, the host is away -- then leaves a working tunnel working instead of stopping it for
+  // a replacement that cannot start.
+  const synced = await syncTreeForTunnel(record.remoteArgv, { restart: false });
+  if (synced !== 0) {
+    process.exitCode = synced;
+    return;
+  }
   if (isProcessAlive(record.pid)) {
-    die(
-      `That tunnel is already running:\n  ${describeTunnel(record, true)}\n` +
-        `Stop it first with \`bica tunnel --stop ${target}\` if you mean to replace it.`,
+    // Replaced rather than refused. A tunnel that is alive and serving nothing is the one that most
+    // needs restarting, and "stop it first" was advice that threw away the record this rebuilds from.
+    process.stderr.write(
+      `${dim('[bica]')} ${dim(`Stopping the running tunnel for ${target} (pid ${String(record.pid)}) to start it again.`)}\n`,
     );
+    if (!(await endTunnelProcess(record.pid))) {
+      process.exitCode = 1;
+      return;
+    }
   }
   cleanUpAfterDeadTunnel(record);
   removeTunnelRecord(target);
   process.stderr.write(
     `${dim('[bica]')} ${dim(`Starting the recorded tunnel for ${target} again.`)}\n`,
   );
-  // A restart is exactly when the source is most likely to have moved on since the tunnel was started.
-  const synced = await syncTreeForTunnel(record.remoteArgv);
-  if (synced !== 0) {
-    process.exitCode = synced;
-    return;
-  }
   await detachTunnel({
     localSocket: record.localSocket,
     remoteSocket: record.remoteSocket,
     remoteArgv: record.remoteArgv,
     restart: record.restart,
-    readyTimeoutSeconds: DEFAULT_READY_TIMEOUT_SECONDS,
+    readyTimeoutSeconds: record.readyTimeoutSeconds ?? DEFAULT_READY_TIMEOUT_SECONDS,
+    readyWhen: record.readyWhen === undefined ? undefined : new RegExp(record.readyWhen),
     detach: true,
   });
+}
+
+/** SIGTERM a tunnel and wait for it to go. Says so and returns false if it does not. */
+async function endTunnelProcess(pid: number): Promise<boolean> {
+  process.kill(pid, 'SIGTERM');
+  if (await pollFor(() => !isProcessAlive(pid), 15_000)) {
+    return true;
+  }
+  process.stderr.write(
+    `${warn('[bica]')} pid ${String(pid)} did not stop within 15s. ` +
+      `Send it SIGKILL yourself if it is wedged: kill -9 ${String(pid)}\n`,
+  );
+  return false;
 }
 
 /**
@@ -730,13 +757,7 @@ async function cmdTunnelStop(localSocket: string): Promise<void> {
     );
     return;
   }
-  process.kill(record.pid, 'SIGTERM');
-  const ended = await pollFor(() => !isProcessAlive(record.pid), 15_000);
-  if (!ended) {
-    process.stderr.write(
-      `${warn('[bica]')} pid ${String(record.pid)} did not stop within 15s. ` +
-        `Send it SIGKILL yourself if it is wedged: kill -9 ${String(record.pid)}\n`,
-    );
+  if (!(await endTunnelProcess(record.pid))) {
     process.exitCode = 1;
     return;
   }
@@ -744,7 +765,9 @@ async function cmdTunnelStop(localSocket: string): Promise<void> {
   // could not -- a SIGKILL, which runs no handler -- and costs nothing when it already did.
   removeTunnelRecord(target);
   process.stderr.write(
-    `${dim('[bica]')} ${dim(`Stopped the tunnel for ${target} (pid ${String(record.pid)}).`)}\n`,
+    `${dim('[bica]')} ${dim(`Stopped the tunnel for ${target} (pid ${String(record.pid)}).`)}\n` +
+      // Its record goes with it, and the record was the only place this line was kept.
+      `${dim('[bica]')} ${dim('To start it again:')}\n    ${tunnelStartCommand(record)}\n`,
   );
 }
 
@@ -776,6 +799,8 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
     `--local=${args.localSocket}`,
     `--remote=${args.remoteSocket}`,
     `--ready-timeout=${String(args.readyTimeoutSeconds)}`,
+    // Left out, the child waited on a probe for a server that had asked to be waited on by name.
+    ...(args.readyWhen === undefined ? [] : [`--ready-when=${args.readyWhen.source}`]),
     `--restart=${args.restart}`,
     '--',
     ...args.remoteArgv,
@@ -805,8 +830,16 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
   // A server that cannot start fails inside its own `--ready-timeout`, and the parent sitting out the
   // remainder turns a five-second failure into a twenty-second one.
   let childGone = false;
+  let startFailed: string | undefined;
   const ready = await pollFor(() => {
-    if (readTunnelRecord(args.localSocket)?.readyAt !== undefined) {
+    const current = readTunnelRecord(args.localSocket);
+    if (current?.readyAt !== undefined) {
+      return true;
+    }
+    // A tunnel that keeps its socket for the next client outlives a first start that failed, so the
+    // child being alive says nothing; what it recorded about that start does.
+    if (current?.lastFailure !== undefined) {
+      startFailed = current.lastFailure.reason;
       return true;
     }
     if (child.pid !== undefined && !isProcessAlive(child.pid)) {
@@ -816,6 +849,19 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
     return false;
   }, deadlineMs);
   const record = readTunnelRecord(args.localSocket);
+  if (startFailed !== undefined) {
+    process.stderr.write(
+      `${warn('[bica]')} The detached tunnel's command did not start: ${startFailed}. Its output is in ${logPath}\n` +
+        (args.restart === 'never'
+          ? ''
+          : `${warn('[bica]')} The tunnel is still up and will try again` +
+            `${args.restart === 'on-demand' ? ' for the next client' : ''}; ` +
+            `\`bica tunnel --stop ${args.localSocket}\` ends it.\n`),
+    );
+    updateTunnelRecord(args.localSocket, record?.pid ?? -1, (current) => ({ ...current, logPath }));
+    process.exitCode = 1;
+    return;
+  }
   if (!ready || childGone) {
     const stillStarting = !childGone && record !== null && isProcessAlive(record.pid);
     process.stderr.write(
@@ -829,7 +875,7 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  writeTunnelRecord({ ...(record as TunnelRecord), logPath });
+  updateTunnelRecord(args.localSocket, record?.pid ?? -1, (current) => ({ ...current, logPath }));
   process.stderr.write(
     `${dim('[bica]')} ${dim(`Detached and serving ${args.localSocket} (pid ${String(record?.pid ?? child.pid ?? 0)}).`)}\n` +
       `${dim('[bica]')} ${dim(`Output: ${logPath} — stop it with \`bica tunnel --stop ${args.localSocket}\`.`)}\n`,
@@ -840,27 +886,49 @@ async function detachTunnel(args: TunnelArgs): Promise<void> {
  * Push this checkout to the remote workspace under a brief lease, before a tunnel starts its command.
  * See {@link syncBeforeTunnel}; this only supplies the real lease, push and process.
  */
-async function syncTreeForTunnel(remoteArgv: readonly string[]): Promise<number> {
+async function syncTreeForTunnel(
+  remoteArgv: readonly string[],
+  options: { restart: boolean },
+): Promise<number> {
   await ensureRemoteSshHostFromEnvOrPrompt();
   const repoRoot = getRepoRoot();
   const remote = loadResolvedRemoteConfig(repoRoot);
+  const runId = String(process.pid);
   return syncBeforeTunnel({
     acquire: () =>
       acquireWorkspace({
         remoteWorkspacePath: remote.remoteWorkspacePath,
-        runId: String(process.pid),
+        runId,
         lease: sshLeaseOps(remote.sshHost),
         sshHost: remote.sshHost,
         command: `bica tunnel (syncing before it starts) -- ${remoteArgv.join(' ')}`,
       }),
-    pin: () =>
-      pinWorkingTree(prepareSyncProjectFile({ verbose: false }), {
+    pin: async () => {
+      const pinned = await pinWorkingTree(prepareSyncProjectFile({ verbose: false }), {
         returnFlow: false,
         // Unconditional: a detached tunnel is often started with stdout piped, and "which tree did this
         // server load" is a question its caller should be able to answer from what was printed.
         chrome: (text) => process.stderr.write(text),
-      }),
+      });
+      if (!pinned.ok) {
+        return pinned;
+      }
+      // The tree is half of it. The other half is what is installed beside it, which another
+      // checkout's run into this workspace replaces just the same.
+      const installed = await ensureRemoteInstallsForWorkspace({
+        repoRoot,
+        sshHost: remote.sshHost,
+        remoteWorkspacePath: remote.remoteWorkspacePath,
+        workspaceCreated: pinned.workspaceCreated,
+        assertRunId: runId,
+        claimPathExpr: claimPathExpr(remote.remoteWorkspacePath),
+      });
+      return installed === 0 ? pinned : { ok: false, code: installed };
+    },
     write: (text) => process.stderr.write(text),
+    holderIsThisCheckout: options.restart
+      ? (heldBy) => runIsFromThisCheckout(repoRoot, heldBy)
+      : undefined,
     process,
   });
 }
@@ -919,7 +987,7 @@ async function cmdTunnel(
   }
 
   if (takeTunnelSyncDue(process.env)) {
-    const synced = await syncTreeForTunnel(args.remoteArgv);
+    const synced = await syncTreeForTunnel(args.remoteArgv, { restart: false });
     if (synced !== 0) {
       process.exitCode = synced;
       return;
@@ -939,6 +1007,7 @@ async function cmdTunnel(
     sshHost,
     remoteWorkspacePath,
     args,
+    syncBeforeRestart: () => syncTreeForTunnel(args.remoteArgv, { restart: true }),
   });
 }
 
@@ -1443,6 +1512,11 @@ async function cmdRun(options: {
   }
   const { owner, release } = acquired;
   process.on('exit', release);
+  // So a tunnel from this checkout can tell that the run holding the workspace is one of its own.
+  markRunHere(repoRoot);
+  process.on('exit', () => {
+    unmarkRunHere(repoRoot);
+  });
   // Tells the remote this client is still here; a command whose client goes quiet is ended there.
   const heartbeat = startHeartbeat({
     sshHost: baseRemote.sshHost,

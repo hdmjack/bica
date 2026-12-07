@@ -17,6 +17,7 @@ import {
   tunnelNeedsWorkspace,
   buildClearRemoteSocketScript,
   parseClearedSocketHolders,
+  gateRestart,
 } from './tunnel';
 import { parseArgs } from '../cliArgs';
 
@@ -568,5 +569,69 @@ describe('--ready-when, the only exact answer about readiness', () => {
   it("does not read the remote command's own --ready-when", () => {
     const args = parseTunnelArgs([...base, '--ready-when=theirs']);
     expect(args.readyWhen).toBeUndefined();
+  });
+});
+
+describe('a tunnel syncs before every start but the first', () => {
+  it('does not sync the first start, which its caller has just synced', async () => {
+    let synced = 0;
+    const gate = await gateRestart({
+      startedBefore: false,
+      sync: () => Promise.resolve((synced += 1, 0)),
+      sshHost: 'mini',
+    });
+    expect(gate).toEqual({ proceed: true });
+    expect(synced).toBe(0);
+  });
+
+  it('syncs before starting the command again, and goes ahead once that is done', async () => {
+    let synced = 0;
+    const gate = await gateRestart({
+      startedBefore: true,
+      sync: () => Promise.resolve((synced += 1, 0)),
+      sshHost: 'mini',
+    });
+    expect(gate).toEqual({ proceed: true });
+    expect(synced).toBe(1);
+  });
+
+  it('does not run the command in a workspace another run holds, and does not call that a failure', async () => {
+    const gate = await gateRestart({
+      startedBefore: true,
+      sync: () => Promise.resolve(98),
+      sshHost: 'mini',
+    });
+    expect(gate).toMatchObject({ proceed: false, code: 98, deferred: true });
+    expect(gate.proceed === false && gate.reason).toContain('a run held the workspace');
+  });
+
+  it('counts an unreachable host as a failed start, and names the host', async () => {
+    const gate = await gateRestart({
+      startedBefore: true,
+      sync: () => Promise.resolve(96),
+      sshHost: 'mini',
+    });
+    expect(gate).toMatchObject({ proceed: false, code: 96, deferred: false });
+    expect(gate.proceed === false && gate.reason).toContain('mini could not be reached');
+  });
+});
+
+describe('a detached tunnel is told what --ready-when said', () => {
+  it('keeps the pattern as text that parses back to the same pattern', () => {
+    const args = parseTunnelArgs([
+      '--local=/tmp/a.sock',
+      '--remote=/tmp/a.sock',
+      '--ready-when=ENTAILMENT READY',
+      '--',
+      'serve',
+    ]);
+    const again = parseTunnelArgs([
+      '--local=/tmp/a.sock',
+      '--remote=/tmp/a.sock',
+      `--ready-when=${args.readyWhen?.source ?? ''}`,
+      '--',
+      'serve',
+    ]);
+    expect(again.readyWhen?.source).toBe('ENTAILMENT READY');
   });
 });

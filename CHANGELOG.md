@@ -3,6 +3,46 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.20 — 2026-12-07
+
+### Fixed
+- **A tunnel that restarted its command could run it in a workspace that no longer held this checkout,
+  and then sat listed as running while serving nothing.** Reported against 0.10.17: two detached
+  `--restart=on-demand` tunnels lost their link over a weekend. The first client afterwards made each
+  restart its command, which exited 1 (`ERR_MODULE_NOT_FOUND` for a source file in one, for a package
+  in the other) because another run had since put a different tree and a different install in the
+  shared workspace. `bica tunnel --list` showed both with a live pid, every client timed out,
+  `--restart` refused because the tunnel was running, and `--stop` removed the record `--restart`
+  needs.
+  - **A restart syncs the checkout first**, as the first start does, and reinstalls when the workspace
+    was last installed from a different lockfile. The install check is made for every package manager
+    the repository uses, at the first start too: `bica run` chooses it from the command's first word,
+    which for a tunnel is `node` or `env` and matched nothing.
+  - **When a run holds the workspace at that moment**, a run from this checkout lets the command start
+    without syncing, since the workspace holds this checkout's tree as that run pushed it; a test run
+    calling a server that had gone idle is the ordinary case, and waiting for the workspace would be
+    waiting for the run that is waiting for the server. A run from another checkout puts the start
+    off: the client is refused at once, and it is not counted towards the ten failed starts after
+    which a tunnel gives up. Runs record themselves in `.bica/running/` for this.
+  - **`bica tunnel --list` says when a tunnel's last start failed**, with the time and the reason,
+    until a start next serves. A tunnel that gives up keeps its record, with the reason.
+  - **`bica tunnel --restart <socket>` replaces a tunnel that is still running.** It syncs before it
+    stops the old one, so a refused sync leaves that one alone.
+  - **`bica tunnel --stop` prints the command that starts the tunnel again**, since the record it
+    removes was the only place that line was kept.
+- **A detached tunnel ignored `--ready-when`.** The flag was not passed to the background process, which
+  fell back to probing the socket. The record now keeps `--ready-when` and `--ready-timeout`, so
+  `--restart` rebuilds a tunnel with them as well.
+- `bica tunnel --detach` reports a command that failed to start as soon as the tunnel records it, with
+  the reason, where it used to wait out the whole ready timeout for a tunnel that stays up to retry.
+
+### Changed
+- An on-demand restart takes the workspace lease for the length of a sync, a second or two when nothing
+  has changed. A `bica run` that starts in that moment is refused (98) as by any other run.
+
+**Affects another version:** a tunnel started by an older bica has no `--ready-when` or `--ready-timeout`
+in its record; `--restart` on it uses the defaults, as before.
+
 ## 0.10.19 — 2026-12-07
 
 ### Fixed
