@@ -28,7 +28,9 @@ describe('ending a process tree', () => {
 
   /** A shell leading its own group, with a child that has moved to another: `timeout`'s situation. */
   async function leaderWithEscapedChild(): Promise<{ leader: number; child: number }> {
-    const leader = spawn('sh', ['-c', `set -m; ${marker} & wait`], {
+    // `bash`, not `sh`: Debian and Ubuntu's `sh` is dash, which turns `set -m` off when there is no
+    // terminal, so the child would stay in the shell's group and the premise would not hold.
+    const leader = spawn('bash', ['-c', `set -m; ${marker} & wait`], {
       detached: true,
       stdio: 'ignore',
     });
@@ -72,7 +74,7 @@ describe('ending a process tree', () => {
   for (const shell of ['sh', 'zsh']) {
     it(`ends several escaped children when the script runs under ${shell}`, async () => {
       // Two, because one pid has no list to split: zsh handled that case all along.
-      const leader = spawn('sh', ['-c', `set -m; ${marker} & ${marker} & wait`], {
+      const leader = spawn('bash', ['-c', `set -m; ${marker} & ${marker} & wait`], {
         detached: true,
         stdio: 'ignore',
       });

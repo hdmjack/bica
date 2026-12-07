@@ -78,7 +78,9 @@ describe('ending one command of a run', () => {
 
   /** A shell leading a group of its own, with a child that has left it: `timeout`'s situation. */
   async function command(): Promise<{ leader: number; child: number }> {
-    const leader = spawn('sh', ['-c', `set -m; ${marker} & wait`], {
+    // `bash`, not `sh`: Debian and Ubuntu's `sh` is dash, which turns `set -m` off when there is no
+    // terminal, so the child would stay in the shell's group and the premise would not hold.
+    const leader = spawn('bash', ['-c', `set -m; ${marker} & wait`], {
       detached: true,
       stdio: 'ignore',
     });

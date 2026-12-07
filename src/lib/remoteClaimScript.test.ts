@@ -448,7 +448,9 @@ describe('the watcher that cancels a killed run', () => {
   /** A claim for run `runId` whose remote command is a real process group. */
   const claimWithCommand = (runId: string): { claim: string; commandPid: number } => {
     const commandPid = Number(
-      spawnSync('sh', ['-c', 'set -m; sleep 60 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim(),
+      // `bash`, not `sh`: Debian and Ubuntu's `sh` is dash, which turns `set -m` off when there is no
+      // terminal, so the sleep would not lead a group of its own and there would be no group to cancel.
+      spawnSync('bash', ['-c', 'set -m; sleep 60 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim(),
     );
     const claim = path.join(dir, '.bica', 'claims', 'code_repo');
     fs.writeFileSync(claim, `${runId} laptop 1 t=0 rpid=${String(commandPid)}\n`);
