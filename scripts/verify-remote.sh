@@ -66,6 +66,13 @@ section "6  A malformed command list is refused before anything runs"
   && pass "a flag after -- is refused with guidance" \
   || { fail "the -- passthrough habit was not caught"; note "$OUT/dd.log"; }
 
+section "7  What a command writes in the workspace is still there when it reads it back"
+# A new file and an edit to a tracked one, checked five seconds later by the same command. A live
+# one-way sync removed the first and reverted the second within about a second, and the run exited 0.
+tracked=$(git ls-files | head -1)
+"$BICA" run sh -c 'echo made > .bica-verify-canary && echo bica-verify-edit >> "$1" && sleep 5 && test -e .bica-verify-canary && tail -1 "$1" | grep -q bica-verify-edit' sh "$tracked" >"$OUT/hold.log" 2>&1
+[[ $? -eq 0 ]] && pass "a created file and an edit both outlasted the command" || { fail "the workspace changed under the command"; note "$OUT/hold.log"; }
+
 section "Result"
 printf 'logs: %s\n' "$OUT"
 [[ $FAILURES -eq 0 ]] && { printf '\033[32mall checks passed\033[0m\n'; exit 0; }

@@ -3,6 +3,29 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.19 — 2026-12-07
+
+### Fixed
+- **An ordinary `bica run` deleted files its own command created, about a second after they were written.**
+  A script that wrote `.prof-watch-canary/alive` and then watched it saw it gone after one second, and the
+  run exited 0 with no warning; the same script under `--write-back` kept it for two minutes. An edit the
+  command made to a tracked file was put back the same way. ESLint `-o` followed by a step that reads the
+  output, or any build that writes a file git does not ignore, lost its intermediate files mid-run.
+  - **What it was.** A single-command run kept its Mutagen session live for the whole command. The session
+    is `one-way-replica`, so anything in the workspace that the local tree lacks is a difference, and it
+    removed it. The notice that names what a command wrote lists files newer than a marker, so a file
+    that was created and then deleted left nothing to name.
+  - **Now.** The session is flushed and then paused before the command starts, and ended when the run is
+    over as before. A session that cannot be paused is ended instead; if neither works the run says the
+    sync is still live. Measured with Mutagen 0.18.1 between two local folders: live, a new file was gone
+    within a second and an appended line was reverted; paused, both were intact after eight seconds.
+
+### Changed
+- **An edit made locally while a command runs goes with the next run.** It used to be pushed into the
+  workspace mid-command. For a build that was the hazard the pinned path exists to remove, so the notice
+  an ordinary run printed about it for compiled projects is gone.
+- An ordinary run prints `[bica] workspace <host:path>  run <id>` on stderr, as pinned runs do.
+
 ## 0.10.18 — 2026-12-04
 
 ### Fixed

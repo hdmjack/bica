@@ -23,12 +23,10 @@ import {
   detectSplitBuildState,
   findBuildInfoPaths,
 } from './lib/splitBuildState';
-import { wantsMtimeRepair } from './lib/syncedMtimes';
 import {
   joinCommandsForDisplay,
   splitParallelCommands,
 } from './lib/commandSeparator';
-import { readLocalBicaSettings } from './localBicaSettings';
 import { cmdLogs, cmdRuns, cmdWait } from './lib/detachedCommands';
 import { CONNECTION_LOST_EXIT } from './lib/connectionLoss';
 import { followRun } from './lib/followRun';
@@ -100,9 +98,11 @@ import {
   mutagenProjectStart,
   startSyncWatchdog,
   mutagenProjectTerminate,
+  holdSyncStill,
   mutagenSyncFlush,
   mutagenSyncList,
   mutagenSyncMonitor,
+  mutagenSyncPause,
   mutagenSyncTerminate,
   waitForSyncReady,
 } from './lib/mutagenSession';
@@ -262,7 +262,7 @@ Commands that write files
                               ones git does not ignore, and never one you edited locally while the
                               run was out — those are named and left alone, so a run you leave going
                               in the background cannot overwrite what you are typing. Implies a
-                              pinned run: a live session reverts remote-side writes by design.
+                              pinned run: one push, whose content is what your edits are compared to.
 
   The remote workspace is leased for the duration of a run, so a second run — including one from a
   sibling clone that resolves to the same remote path — refuses rather than syncing over the first.
@@ -1183,11 +1183,37 @@ async function runWithLiveSession(options: {
     }
     return SYNC_NOT_READY_EXIT;
   }
-  // Force one flush so any pending alpha→beta changes finish before the remote command runs.
-  // Whatever was edited here before it began is on the remote before the command starts; whatever is
-  // edited after it reaches the remote through the live session, which `syncedEditsSince` accounts for.
+  // Whatever was edited here before this point is on the remote before the command starts. From here
+  // the sync leaves the workspace alone until the run is over: see `holdSyncStill`.
   const flushStartedAt = Date.now();
-  mutagenSyncFlush(repoRoot, sessionName);
+  const syncHold = holdSyncStill({
+    flush: () => mutagenSyncFlush(repoRoot, sessionName),
+    pause: () => mutagenSyncPause(repoRoot, sessionName),
+    end: () => {
+      const ended = mutagenProjectTerminate(repoRoot, projectFilePath, captured);
+      if (ended) {
+        cleanupDone = true;
+        removeLiveRunMarker(repoRoot, key);
+      }
+      return ended;
+    },
+  });
+  if (syncHold === 'live') {
+    process.stderr.write(
+      `${warn('[bica]')} This run's sync could not be paused or ended, so it is still copying this ` +
+        'checkout over the workspace: files the command creates there may be removed, and files it ' +
+        'edits put back, while it runs. `--write-back` and `--detach` push the tree once instead.\n',
+    );
+  } else {
+    chrome(
+      `${dim('[bica]')} ${dim('Synced. The workspace is left alone while the command runs; edits made here from now on go with the next run.')}\n`,
+    );
+  }
+  // The same line a pinned run prints, and unconditional for the same reason: a caller that redirects
+  // to a log file should be able to read where its run landed.
+  process.stderr.write(
+    `${dim('[bica]')} workspace ${remoteSyncUrl}  run ${options.owner.runId}\n`,
+  );
 
   // When git.sync is enabled, mirror local .git to the remote so git-dependent commands
   // (e.g. `vitest --changed`, `jest --changed`) resolve the same history/HEAD/refs as local.
@@ -1236,38 +1262,6 @@ async function runWithLiveSession(options: {
     }
   }
 
-  // Detection only on this path, never a pull. A live session is `one-way-replica`: it exists to make
-  // the remote an exact copy of local, so it reverts remote-side writes as it notices them. That both
-  // rules out copying them home — the content may already be gone — and leaves the report worth
-  // printing, because a reverted write still moves the file's mtime, so the probe still sees that the
-  // command wrote. `--write-back` pins the tree instead, which is the only way to hold those writes
-  // still long enough to bring them back.
-  // What this used to say was wrong, and wrong in the direction that sends people to the slower path
-  // for no reason: it claimed the live session copies local timestamps, so a freshly edited file
-  // could arrive older than an object built from the previous copy. Measured against mini, a file
-  // stamped 1 January 2025 locally arrives stamped with the time of the transfer. Mutagen propagates
-  // content, not mtimes, so a file it delivers is newer than everything already built -- which is
-  // the safe direction, and the direction the pinned path has to be *repaired* into.
-  //
-  // The hazard a compiled project does have on this path is a different one, and it is the reason
-  // the pinned sync exists: the session is designed to go on pushing while the command runs, so an
-  // edit made mid-build lands behind a build that has already read the old copy of some other file.
-  // The result is one artifact assembled from two versions of the tree, which no timestamp reveals.
-  if (
-    wantsMtimeRepair({
-      ...prep,
-      buildDir: readLocalBicaSettings(repoRoot).buildDir,
-    })
-  ) {
-    process.stderr.write(
-      `${dim('[bica]')} ${dim(
-        'The live session keeps pushing while this runs, so an edit made mid-build can land behind ' +
-          'a build that has already read the files around it — one artifact from two versions of ' +
-          'the tree. `--detach` and `--write-back` pin the tree for the run instead.',
-      )}\n`,
-    );
-  }
-
   {
     const split = detectSplitBuildState({
       ignorePaths: prep.syncIgnorePaths,
@@ -1289,6 +1283,8 @@ async function runWithLiveSession(options: {
     }
   }
 
+  // Detection only on this path, never a copy home: `--write-back` pins the tree with one push, which
+  // is also what names the content its local-edit guard compares against.
   const markerPath = writeBackMarkerPath(options.owner.runId);
   const watchingWrites =
     !writeBackDisabled() &&
@@ -1340,8 +1336,8 @@ async function runWithLiveSession(options: {
           }),
           pushedTreeOid: undefined,
           pull: false,
-          // This run's session keeps pushing local edits while the command runs.
-          syncedEditsSince: flushStartedAt,
+          // Only a session that could not be held still goes on pushing local edits during the run.
+          syncedEditsSince: syncHold === 'live' ? flushStartedAt : undefined,
           run: runRemoteScriptOverStdin,
         }),
         false,

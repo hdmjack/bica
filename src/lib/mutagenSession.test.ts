@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildSyncWatchdogScript,
+  holdSyncStill,
   parseSyncListTemplateLine,
   waitForSyncReady,
 } from './mutagenSession';
@@ -238,5 +239,49 @@ describe('the watchdog removes the session caches it leaves behind', () => {
 
   it('does not reach for ssh when the session\'s other end is a local folder', () => {
     expect(runWatchdogWithCaches('').sshCalls).toBe('');
+  });
+});
+
+describe('the sync is held still before the command starts', () => {
+  function steps(results: { flush?: boolean; pause: boolean; end?: boolean }): {
+    calls: string[];
+    flush: () => boolean;
+    pause: () => boolean;
+    end: () => boolean;
+  } {
+    const calls: string[] = [];
+    const step = (name: string, result: boolean) => (): boolean => {
+      calls.push(name);
+      return result;
+    };
+    return {
+      calls,
+      flush: step('flush', results.flush ?? true),
+      pause: step('pause', results.pause),
+      end: step('end', results.end ?? true),
+    };
+  }
+
+  it('delivers the tree first, then pauses, and leaves the session in place', () => {
+    const s = steps({ pause: true });
+    expect(holdSyncStill(s)).toBe('paused');
+    expect(s.calls).toEqual(['flush', 'pause']);
+  });
+
+  it('ends a session that cannot be paused, since ending it stops it as surely', () => {
+    const s = steps({ pause: false, end: true });
+    expect(holdSyncStill(s)).toBe('ended');
+    expect(s.calls).toEqual(['flush', 'pause', 'end']);
+  });
+
+  it('says the session is still live when it could be neither paused nor ended', () => {
+    const s = steps({ pause: false, end: false });
+    expect(holdSyncStill(s)).toBe('live');
+  });
+
+  it('still pauses after a flush that failed: a tree that is behind is better than one that moves', () => {
+    const s = steps({ flush: false, pause: true });
+    expect(holdSyncStill(s)).toBe('paused');
+    expect(s.calls).toEqual(['flush', 'pause']);
   });
 });

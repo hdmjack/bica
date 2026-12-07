@@ -667,3 +667,51 @@ export function mutagenSyncFlush(repoRoot: string, sessionName: string): boolean
   }
   return false;
 }
+
+/**
+ * Stop a session pushing without ending it. The session, its lock and its caches stay as they are, so
+ * the teardown at the end of the run is the same one whether or not this happened.
+ */
+export function mutagenSyncPause(repoRoot: string, sessionName: string): boolean {
+  const result = spawnSync('mutagen', ['sync', 'pause', sessionName], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.status === 0) {
+    return true;
+  }
+  const err = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim();
+  process.stderr.write(
+    `[bica] mutagen sync pause ${sessionName}: ${err || `exit ${String(result.status)}`}\n`,
+  );
+  return false;
+}
+
+/** How a run's sync was stopped from changing the workspace under its command. */
+export type SyncHold = 'paused' | 'ended' | 'live';
+
+/**
+ * Deliver the tree, then stop the sync touching the workspace until the command is over.
+ *
+ * The session is `one-way-replica`: its job is to make the remote an exact copy of this checkout. Left
+ * running under a command, it removes every file the command creates and reverts every file the
+ * command edits, about a second after the write, because neither is in the local tree. A command that
+ * reads back its own output then finds it gone, and still exits 0.
+ *
+ * So the flush delivers what was edited before the command, and the pause holds the workspace still
+ * from there. A session that cannot be paused is ended instead, which stops it as surely. `live` means
+ * neither worked and the session is still mirroring; the caller has to say so.
+ */
+export function holdSyncStill(steps: {
+  flush: () => boolean;
+  pause: () => boolean;
+  end: () => boolean;
+}): SyncHold {
+  steps.flush();
+  if (steps.pause()) {
+    return 'paused';
+  }
+  return steps.end() ? 'ended' : 'live';
+}

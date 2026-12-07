@@ -428,8 +428,9 @@ export interface WriteBackProbeOptions {
   markerPath: string;
   ignorePaths: readonly string[];
   /**
-   * Set for a live run: when, on this machine's clock, the last flush before the command began. Files
-   * edited locally since then reached the remote through the live session and are not the command's.
+   * Set only for a run whose session could not be held still and went on pushing: when, on this
+   * machine's clock, the last flush before the command began. Files edited locally since then reached
+   * the remote through that session and are not the command's.
    */
   syncedEditsSince?: number;
   run: RemoteScriptRunner;
