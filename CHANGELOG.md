@@ -3,6 +3,31 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.21 — 2026-12-08
+
+### Fixed
+- **A run could print its `exit codes:` line and never exit, holding the lease.** Reported against 0.10.20: a
+  three-command `bica run` finished all three within 37 seconds, printed its summary, and was still running an
+  hour later. Every later run from that checkout was refused with exit 98 because the finished run still held
+  the workspace, and `bica cancel --force` signalled the client without ending it. The client was waiting on
+  the ssh call behind the report it makes after the summary. The remote end of that call had exited, the
+  remote sshd never collected it, so ssh had the end of its output and no exit status, and waited for the
+  status: the same remote fault as the one 0.10.11 was for.
+  - **The idle limit from 0.10.11 had stopped applying.** It was passed as `ChannelTimeout=session=120`.
+    OpenSSH 10.5 gives a command's session the type `session:command`, which `session` does not match, and
+    ssh accepted the option without a word. It is now `session*`, which matches both. Measured against a
+    session made silent on purpose: with OpenSSH 10.5p1 `session=3` waits for the command, `session*=3`
+    closes it after 3 s, on its own connection and on a shared one alike.
+  - **The shared connection's socket has a new name again,** so this build never joins one opened by 0.10.20
+    or earlier, whose sessions the limit does not reach. A connection with a stuck session never closes,
+    because the stuck client keeps it in use, so reusing it would have kept the fault for good.
+  - **The report after the summary gives up after 20 seconds** and then says nothing, whatever ssh does. The
+    client waits for it without handling signals, so this is also what lets `bica cancel --force` end a run
+    caught there.
+- A test runs the idle limit against the ssh that is installed, where the existing ones only checked the
+  option bica passes. It uses a throwaway sshd on Linux, or the host in `BICA_TEST_SSH_HOST`; macOS's sshd
+  will not serve an unprivileged user, so there it needs the host.
+
 ## 0.10.20 — 2026-12-07
 
 ### Fixed

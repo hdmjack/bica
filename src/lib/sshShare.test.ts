@@ -49,13 +49,13 @@ describe('the idle limit', () => {
 
   it('ends a session that has been silent for two minutes, by default', () => {
     expect(sshIdleSeconds({})).toBe(120);
-    expect(sshIdleLimitOptions({}, yes)).toEqual(['-o', 'ChannelTimeout=session=120']);
+    expect(sshIdleLimitOptions({}, yes)).toEqual(['-o', 'ChannelTimeout=session*=120']);
   });
 
   it('takes its length from BICA_SSH_IDLE_SECONDS, and 0 turns it off', () => {
     expect(sshIdleLimitOptions({ BICA_SSH_IDLE_SECONDS: '600' }, yes)).toEqual([
       '-o',
-      'ChannelTimeout=session=600',
+      'ChannelTimeout=session*=600',
     ]);
     expect(sshIdleLimitOptions({ BICA_SSH_IDLE_SECONDS: '0' }, yes)).toEqual([]);
     // A value that is not a whole number of seconds is not a reason to wait for ever.
@@ -76,8 +76,8 @@ describe('the idle limit', () => {
       expect(shared.join(' ')).not.toContain('ChannelTimeout');
       return;
     }
-    expect(shared).toContain('ChannelTimeout=session=120');
-    expect(env.RSYNC_RSH).toContain('-o ChannelTimeout=session=120');
+    expect(shared).toContain('ChannelTimeout=session*=120');
+    expect(env.RSYNC_RSH).toContain('-o ChannelTimeout=session*=120');
   });
 
   it('explains exit 255, which is all ssh says when it closes a silent session', () => {
@@ -98,7 +98,7 @@ describe('shareSshWithRsync', () => {
   it.runIf(POSIX)('gives rsync the same options through RSYNC_RSH, so no rsync call site changes', () => {
     const env: NodeJS.ProcessEnv = {};
     shareSshWithRsync(env);
-    expect(env.RSYNC_RSH).toMatch(/^ssh -o ControlMaster=auto -o ControlPath=\/tmp\/bica-ssh-\d+\/%C-i /);
+    expect(env.RSYNC_RSH).toMatch(/^ssh -o ControlMaster=auto -o ControlPath=\/tmp\/bica-ssh-\d+\/%C-s /);
     expect(env.RSYNC_RSH).not.toMatch(/\s{2,}/);
   });
 

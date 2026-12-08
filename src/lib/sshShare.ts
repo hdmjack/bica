@@ -111,8 +111,19 @@ export function sshIdleLimitOptions(
   if (seconds === 0 || !supported()) {
     return [];
   }
-  return ['-o', `ChannelTimeout=session=${String(seconds)}`];
+  return ['-o', `ChannelTimeout=${IDLE_LIMIT_CHANNEL_TYPES}=${String(seconds)}`];
 }
+
+/**
+ * Which channels the idle limit applies to: every session, whatever ssh calls it.
+ *
+ * `session` alone matched them up to OpenSSH 10.2p1 and matches nothing in 10.5p1, which gives a
+ * session a type with a suffix, `session:command` for a remote command. ssh accepted the option, so
+ * nothing said the limit had gone: a run whose post-run report hit a session the remote sshd never
+ * closed waited for ever after printing its summary, holding the lease. `session*` matches both, and
+ * nothing in ssh's list of channel types besides sessions starts with that word.
+ */
+export const IDLE_LIMIT_CHANNEL_TYPES = 'session*';
 
 /**
  * What to add to a failure that the idle limit may have caused. ssh says nothing when it closes a
@@ -155,9 +166,10 @@ export function sharedSshOptions(env: NodeJS.ProcessEnv = process.env): string[]
     '-o',
     'ControlMaster=auto',
     '-o',
-    // The suffix keeps this build off a connection opened by one before 0.10.11. The idle limit is
-    // kept by the process that owns the connection, so a session on an older one has none.
-    `ControlPath=${dir}/%C-i`,
+    // The suffix keeps this build off a connection opened by an older one. The idle limit is kept by
+    // the process that owns the connection, so a session on an older one has none: `-i` was before
+    // 0.10.11, which had no limit, and up to 0.10.20, whose limit OpenSSH 10.5 no longer applied.
+    `ControlPath=${dir}/%C-s`,
     '-o',
     `ControlPersist=${String(PERSIST_SECONDS)}`,
     // Only the connection that becomes the master reads these. A master whose network has gone must

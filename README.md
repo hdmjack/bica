@@ -1232,6 +1232,10 @@ pnpm dev
 pnpm dev -- plugins list
 ```
 
+- **`BICA_TEST_SSH_HOST=<host> pnpm test`** also runs the tests that need a real ssh session against that
+  host. Without it they use a throwaway sshd where one can serve an unprivileged user (Linux), and are
+  skipped where none can (macOS).
+
 
 ## Research
 
@@ -1284,3 +1288,21 @@ the remote command), limit set to 4 or 5 s.
 - `-o IgnoreUnknown=ChannelTimeout` would make an old ssh accept the option, but the first
   `IgnoreUnknown` wins, so it displaces the one in `~/.ssh/config`. bica asks `ssh -G` instead.
 - A test of this must not signal `rsync --server` by name on a shared host: other runs' copies match.
+
+**Revisited 2026-12-08: OpenSSH 10.5p1 renamed the session.** Same two machines, both now on OpenSSH
+10.5p1. A `bica run` of 0.10.20 printed its summary and waited for more than an hour on its post-run
+report, a session over the shared connection whose remote half was among ten uncollected children of the
+connection's sshd, as above. The limit was set and did nothing.
+
+| `ChannelTimeout=…`, limit 3 to 5 s, remote `sleep` | Result |
+| --- | --- |
+| `session=5`, own connection | waits for the command, exit 0 |
+| `session=3`, joining a shared connection | the same |
+| `client-session=5`, `*session=5` | the same |
+| `session:command=5`, `session:*=5`, `session*=5`, `*=5`, `global=5` | ssh exits 255 after 5 s |
+| `session*=3`, remote output closed and the command still running | exit 255 after 3 s, own or shared connection |
+| `session=2` and `session*=2`, OpenSSH 9.6p1 on Ubuntu 24.04 | both exit 255 after 2 s |
+
+So 10.5 types a command's session `session:command`. `session*` matches it and the plain `session` older
+releases use, and nothing else in ssh's list of channel types. `ssh -G` echoes the pattern back without
+saying whether it will match anything, so only a real session shows it: `sshIdleLimitReal.test.ts`.

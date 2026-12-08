@@ -4,9 +4,12 @@ import {
   buildLeftoversScript,
   buildLoadScript,
   describeRemoteState,
+  findRemoteLeftovers,
   loadIsWorthMentioning,
   parseLeftovers,
   parseLoad,
+  readRemoteLoad,
+  REMOTE_STATE_TIMEOUT_SECONDS,
 } from './remoteLeftovers';
 
 describe('what a run left running', () => {
@@ -103,5 +106,27 @@ describe('what gets said', () => {
     });
     expect(message).toContain('load 30');
     expect(message).toContain('10 cores');
+  });
+});
+
+describe('asking, after the summary line', () => {
+  // Reported against 0.10.20: a run printed `exit codes:` and then sat for more than an hour in the
+  // ssh call behind this report, holding the lease. The remote sshd never closed the session, and the
+  // client, blocked in that call, could not act on `bica cancel --force`.
+  it('gives up on both questions after a bounded wait, and says nothing then', () => {
+    const asked: (number | undefined)[] = [];
+    const timedOut = (
+      _host: string,
+      _script: string,
+      options?: { timeoutSeconds?: number },
+    ): { status: number; stdout: string; stderr: string } => {
+      asked.push(options?.timeoutSeconds);
+      // What `runRemoteScriptOverStdin` returns for an ssh it killed: no status, so 1.
+      return { status: 1, stdout: '', stderr: '' };
+    };
+    expect(findRemoteLeftovers('mini', 'code/acme-web', timedOut)).toEqual([]);
+    expect(readRemoteLoad('mini', timedOut)).toBeNull();
+    expect(asked).toEqual([REMOTE_STATE_TIMEOUT_SECONDS, REMOTE_STATE_TIMEOUT_SECONDS]);
+    expect(REMOTE_STATE_TIMEOUT_SECONDS).toBeLessThanOrEqual(30);
   });
 });

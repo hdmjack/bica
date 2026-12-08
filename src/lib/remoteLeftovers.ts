@@ -54,12 +54,24 @@ export function parseLeftovers(stdout: string): RemoteLeftover[] {
     });
 }
 
+/**
+ * How long either question may take before the report is dropped.
+ *
+ * Both are asked after the summary line, while the run still holds the lease, by a client that waits
+ * for the answer without handling signals. One answer that never came kept a finished run alive and
+ * leased for more than an hour, and `bica cancel --force` could not end it. A few seconds is the
+ * usual cost; past this the report is not worth what waiting for it holds up.
+ */
+export const REMOTE_STATE_TIMEOUT_SECONDS = 20;
+
 export function findRemoteLeftovers(
   sshHost: string,
   remoteWorkspacePath: string,
   run: typeof runRemoteScriptOverStdin = runRemoteScriptOverStdin,
 ): RemoteLeftover[] {
-  const result = run(sshHost, buildLeftoversScript(claimPathExpr(remoteWorkspacePath)));
+  const result = run(sshHost, buildLeftoversScript(claimPathExpr(remoteWorkspacePath)), {
+    timeoutSeconds: REMOTE_STATE_TIMEOUT_SECONDS,
+  });
   return result.status === 0 ? parseLeftovers(result.stdout) : [];
 }
 
@@ -85,7 +97,9 @@ export function readRemoteLoad(
   sshHost: string,
   run: typeof runRemoteScriptOverStdin = runRemoteScriptOverStdin,
 ): RemoteLoad | null {
-  const result = run(sshHost, buildLoadScript());
+  const result = run(sshHost, buildLoadScript(), {
+    timeoutSeconds: REMOTE_STATE_TIMEOUT_SECONDS,
+  });
   return result.status === 0 ? parseLoad(result.stdout) : null;
 }
 
