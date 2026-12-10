@@ -481,6 +481,14 @@ for a bare session, a project ended normally, and a project whose run was killed
 
 **Trap:** a test that tears a probe down with raw `mutagen project terminate` leaks a pair itself.
 
+**Staging is left too, but only after an interrupted transfer** (2026-12-09, Mutagen 0.18.1). Files
+being transferred are staged in `~/.mutagen/staging/<identifier>-beta` on the receiving machine, and
+`-alpha` for the other direction, then moved into place. A terminate part-way through keeps the
+folder with whatever had arrived: two local folders, terminated 2.5 s into a 1 GB transfer, left 53
+files there. A session terminated after its transfer finished left no staging folder. On `mini`,
+four interrupted first syncs of large checkouts had left 42 GB. bica removes the two staging folders
+of a session it has ended, with the same exact-name rule as the caches (0.10.22).
+
 ### Seventeen connections per run, and what sharing them does and does not buy
 
 Reported 2026-10-31 and reproduced the same day, bica 0.8.15, laptop to a mini on the LAN: a no-op

@@ -3,6 +3,20 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.22 — 2026-12-09
+
+### Fixed
+- **A sync ended part-way through a transfer left its staged files on the remote for good.** Found as
+  42 GB in four folders under the remote's `~/.mutagen/staging`, each from an interrupted first sync of
+  a large checkout, on a machine with 35 GB free. Mutagen stages files in
+  `staging/<identifier>-beta` while it transfers them and keeps the folder when a session is ended
+  mid-transfer; bica's cleanup since 0.8.15 removed the session's two cache files and nothing under
+  `staging`. It now removes the session's `-alpha` and `-beta` staging folders as well, on both
+  machines, wherever it removes the caches: at the end of a run, on `bica stop`, and from the watcher
+  that tidies up after a run that was killed. Only the exact folders of a session bica has just ended.
+  - Folders left by earlier versions stay. They are safe to delete when `mutagen sync list` shows no
+    session with that identifier on any machine that syncs to the remote.
+
 ## 0.10.21 — 2026-12-08
 
 ### Fixed

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -10,6 +11,7 @@ import {
   mutagenCacheDir,
   removeLocalSessionCaches,
   removeSessionCaches,
+  stagingDirNames,
 } from './mutagenCaches';
 import type { SyncSessionSummary } from './mutagenSession';
 
@@ -62,8 +64,9 @@ describe('betaSshHost', () => {
 describe('buildRemoteCacheRemovalScript', () => {
   it('removes both files of each session from the remote\'s own data directory', () => {
     expect(buildRemoteCacheRemovalScript(['sync_A', 'sync_B'])).toBe(
-      'd="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}/caches"\n' +
-        'rm -f "$d/sync_A_alpha" "$d/sync_A_beta" "$d/sync_B_alpha" "$d/sync_B_beta"\n',
+      'd="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}"\n' +
+        'rm -f "$d/caches/sync_A_alpha" "$d/caches/sync_A_beta" "$d/caches/sync_B_alpha" "$d/caches/sync_B_beta"\n' +
+        'rm -rf "$d/staging/sync_A-alpha" "$d/staging/sync_A-beta" "$d/staging/sync_B-alpha" "$d/staging/sync_B-beta"\n',
     );
   });
 
@@ -108,5 +111,55 @@ describe('removeSessionCaches', () => {
         throw new Error('should not be called');
       },
     });
+  });
+});
+
+describe('the staging a session ended part-way through a transfer leaves', () => {
+  /** A Mutagen data directory with two sessions' caches and staging, one of them ours. */
+  function dataDir(): { root: string; caches: string; staging: string } {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bica mutagen data '));
+    const caches = path.join(root, 'caches');
+    const staging = path.join(root, 'staging');
+    fs.mkdirSync(caches);
+    for (const name of ['sync_A_beta', 'sync_B_beta']) {
+      fs.writeFileSync(path.join(caches, name), '');
+    }
+    for (const name of ['sync_A-beta', 'sync_B-beta', 'sync_AB-beta']) {
+      fs.mkdirSync(path.join(staging, name, '3f'), { recursive: true });
+      fs.writeFileSync(path.join(staging, name, '3f', 'part'), 'half a file');
+    }
+    return { root, caches, staging };
+  }
+
+  it('names the two folders Mutagen stages in, and refuses an identifier it does not recognise', () => {
+    expect(stagingDirNames('sync_A')).toEqual(['sync_A-alpha', 'sync_A-beta']);
+    expect(stagingDirNames('../..')).toEqual([]);
+  });
+
+  it('is removed here with the session\'s cache, and nobody else\'s is touched', () => {
+    const { root, caches, staging } = dataDir();
+    try {
+      expect(removeLocalSessionCaches(['sync_A'], caches)).toBe(2);
+      expect(fs.readdirSync(staging).sort()).toEqual(['sync_AB-beta', 'sync_B-beta']);
+      expect(fs.readdirSync(caches)).toEqual(['sync_B_beta']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('is removed on the remote by the script sent there, run for real under sh', () => {
+    const { root, caches, staging } = dataDir();
+    try {
+      const result = spawnSync('sh', ['-s'], {
+        input: buildRemoteCacheRemovalScript(['sync_A']),
+        env: { ...process.env, MUTAGEN_DATA_DIRECTORY: root },
+        encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(fs.readdirSync(staging).sort()).toEqual(['sync_AB-beta', 'sync_B-beta']);
+      expect(fs.readdirSync(caches)).toEqual(['sync_B_beta']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

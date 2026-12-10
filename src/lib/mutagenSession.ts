@@ -386,17 +386,24 @@ function shQuote(s: string): string {
 }
 
 /**
- * The watcher's share of `removeSessionCaches`: the same two files per session, on both ends, from
- * the `identifier|beta host` lines `_ended` holds. Each identifier is checked before it reaches a path
- * or a command, and the remote is reached with a bound so a silent host cannot keep the watcher alive.
+ * The watcher's share of `removeSessionCaches`: the same two cache files and two staging folders per
+ * session, on both ends, from the `identifier|beta host` lines `_ended` holds. Each identifier is
+ * checked before it reaches a path or a command, and the remote is reached with a bound so a silent
+ * host cannot keep the watcher alive.
+ *
+ * A run that is killed is the likeliest to have ended its sync part-way through a transfer, which is
+ * what leaves a staging folder behind.
  */
 const WATCHDOG_CACHE_CLEANUP = [
   'printf \'%s\\n\' "$_ended" | while IFS=\'|\' read -r _id _host; do',
   '  case "$_id" in ""|*[!A-Za-z0-9_-]*) continue ;; esac',
-  '  _d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}/caches"',
-  '  rm -f "$_d/${_id}_alpha" "$_d/${_id}_beta"',
+  '  _d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}"',
+  '  rm -f "$_d/caches/${_id}_alpha" "$_d/caches/${_id}_beta"',
+  '  rm -rf "$_d/staging/${_id}-alpha" "$_d/staging/${_id}-beta"',
   '  [ -n "$_host" ] && ssh -T -o BatchMode=yes -o ConnectTimeout=5 -- "$_host" ' +
-    '\'d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}/caches"; rm -f "$d/\'"$_id"\'_alpha" "$d/\'"$_id"\'_beta"\' ' +
+    '\'d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}"; ' +
+    'rm -f "$d/caches/\'"$_id"\'_alpha" "$d/caches/\'"$_id"\'_beta"; ' +
+    'rm -rf "$d/staging/\'"$_id"\'-alpha" "$d/staging/\'"$_id"\'-beta"\' ' +
     '</dev/null >/dev/null 2>&1',
   'done',
 ];

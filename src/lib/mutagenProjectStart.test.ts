@@ -133,7 +133,8 @@ describe('mutagenProjectStart with a lock file left behind', () => {
     // Mutagen keeps the ended session's cache on the remote; bica asks the remote to drop it.
     expect(mutagen.sshCalls).toHaveLength(1);
     expect(mutagen.sshCalls[0].args).toContain('mini');
-    expect(mutagen.sshCalls[0].input).toContain('"$d/id-repo_alpha" "$d/id-repo_beta"');
+    expect(mutagen.sshCalls[0].input).toContain('"$d/caches/id-repo_alpha" "$d/caches/id-repo_beta"');
+    expect(mutagen.sshCalls[0].input).toContain('"$d/staging/id-repo-alpha" "$d/staging/id-repo-beta"');
 
     expect(mutagenProjectStart(dir, projectFile)).toBe(true);
     expect(mutagen.sessions.map((s) => s.alpha)).toEqual([dir]);

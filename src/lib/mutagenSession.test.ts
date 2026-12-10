@@ -172,6 +172,7 @@ describe('the watchdog removes the session caches it leaves behind', () => {
    */
   function runWatchdogWithCaches(betaHost: string): {
     localLeft: string[];
+    stagingLeft: string[];
     sshCalls: string;
   } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bica watchdog caches '));
@@ -183,6 +184,11 @@ describe('the watchdog removes the session caches it leaves behind', () => {
       fs.mkdirSync(caches, { recursive: true });
       for (const name of ['sync_AAA_alpha', 'sync_AAA_beta', 'sync_BBB_alpha']) {
         fs.writeFileSync(path.join(caches, name), '');
+      }
+      const staging = path.join(data, 'staging');
+      for (const name of ['sync_AAA-alpha', 'sync_BBB-alpha']) {
+        fs.mkdirSync(path.join(staging, name, '3f'), { recursive: true });
+        fs.writeFileSync(path.join(staging, name, '3f', 'part'), 'half a file');
       }
       const sshLog = path.join(dir, 'ssh calls');
       fs.writeFileSync(
@@ -220,6 +226,7 @@ describe('the watchdog removes the session caches it leaves behind', () => {
       expect(result.status).toBe(0);
       return {
         localLeft: fs.readdirSync(caches).sort(),
+        stagingLeft: fs.readdirSync(staging).sort(),
         sshCalls: fs.existsSync(sshLog) ? fs.readFileSync(sshLog, 'utf8') : '',
       };
     } finally {
@@ -231,10 +238,14 @@ describe('the watchdog removes the session caches it leaves behind', () => {
     const outcome = runWatchdogWithCaches('mini');
     // Only the ended session's files: another session's cache is not this run's to remove.
     expect(outcome.localLeft).toEqual(['sync_BBB_alpha']);
-    expect(outcome.sshCalls).toContain('-- mini d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}/caches"');
-    expect(outcome.sshCalls).toContain('"$d/sync_AAA_alpha" "$d/sync_AAA_beta"');
-    // The malformed identifier never reached a command.
-    expect(outcome.sshCalls).not.toContain('rm -rf');
+    expect(outcome.stagingLeft).toEqual(['sync_BBB-alpha']);
+    expect(outcome.sshCalls).toContain('-- mini d="${MUTAGEN_DATA_DIRECTORY:-$HOME/.mutagen}"');
+    expect(outcome.sshCalls).toContain('"$d/caches/sync_AAA_alpha" "$d/caches/sync_AAA_beta"');
+    expect(outcome.sshCalls).toContain('rm -rf "$d/staging/sync_AAA-alpha" "$d/staging/sync_AAA-beta"');
+    // The malformed identifier never reached a command. The cleanup itself now uses `rm -rf` on the
+    // staging folders, so the check is for the identifier and its payload, not for the word.
+    expect(outcome.sshCalls).not.toContain('bad id');
+    expect(outcome.sshCalls).not.toContain('rm -rf /');
   });
 
   it('does not reach for ssh when the session\'s other end is a local folder', () => {
