@@ -3,6 +3,22 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.24 — 2026-12-12
+
+### Fixed
+- **Two runs could both take a lock whose previous holder had died.** Caught by CI on Linux for 0.10.22:
+  eight processes raced for a lock left by a dead run, and two of them reported holding it. Clearing a
+  dead lock was check-then-delete, two steps with no way to join them in POSIX, so a process that had
+  checked the dead lock could delete, a moment later, the live lock another process had just taken in
+  its place. Comparing inodes between the two steps made the gap small but did not close it. Before it
+  deletes a dead lock, a process now takes an exclusive ticket named after that lock's exact contents,
+  and deletes only if the lock still holds those contents. Only one process can hold the ticket, and
+  nobody else may delete a lock with those contents, so a live lock is never removed and exactly one
+  process takes the vacancy. A ticket left by a process that died mid-reclaim is cleared the same way.
+  The lock affected is the local return-flow lock under `.bica/locks/`, which keeps two runs from
+  pulling results back into the checkout at once. A run of an older version reclaiming at the same
+  instant still uses the old check-then-delete.
+
 ## 0.10.23 — 2026-12-11
 
 ### Fixed

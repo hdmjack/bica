@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -17,8 +18,8 @@ import * as path from 'node:path';
  * A holder that died without releasing leaves its file behind. Acquisition decides what to do with
  * such a file *structurally* rather than by age: a parseable pid is authoritative and only liveness
  * matters, while unparseable content cannot be one of ours (we never publish an incomplete lock) and is
- * therefore debris to be cleared immediately. See {@link reclaimLockFile} for the one race this cannot
- * fully close in pure POSIX.
+ * therefore debris to be cleared immediately. Clearing one is itself contended when several processes
+ * find the same dead lock at once; {@link removeIfStillJudged} is how exactly one of them gets to.
  */
 
 export interface LockHolder {
@@ -42,9 +43,17 @@ function describeSelf(): LockHolder {
   };
 }
 
-export function readLockHolder(filePath: string): LockHolder | null {
+/** The raw bytes of `filePath` as text, or null when it does not exist or cannot be read. */
+function readRaw(filePath: string): string | null {
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function parseLockHolder(raw: string): LockHolder | null {
+  try {
     const parsed: unknown = JSON.parse(raw);
     if (
       typeof parsed === 'object' &&
@@ -63,6 +72,11 @@ export function readLockHolder(filePath: string): LockHolder | null {
   } catch {
     return null;
   }
+}
+
+export function readLockHolder(filePath: string): LockHolder | null {
+  const raw = readRaw(filePath);
+  return raw === null ? null : parseLockHolder(raw);
 }
 
 /**
@@ -126,54 +140,81 @@ function writeLockFileExclusive(filePath: string): boolean {
   }
 }
 
+/** How many abandoned reclaim tickets deep {@link removeIfStillJudged} will dig before giving up. */
+const MAX_TICKET_DEPTH = 3;
+
 /**
- * Remove a lock file we have judged dead or foreign, but only if it is still the *same file* we
- * judged.
+ * Remove `filePath`, but only if it still holds exactly `judged`: the content we read and found to be a
+ * dead holder or debris. Returns whether this call removed it.
  *
- * What exclusivity actually rests on is the atomic `link` in {@link writeLockFileExclusive}: whoever
- * wins the link holds the lock, no matter who removed the previous file. So reclaiming does not need
- * to elect a single remover, and `rename` here is not what makes concurrency safe — an earlier comment
- * claimed it was, and that was wrong.
+ * The hard part is several processes finding the same dead lock at once. Checking the file and then
+ * deleting it is two steps, and POSIX has no compare-and-delete to join them, so this happened:
  *
- * What reclaiming *does* need is not to delete a lock that became valid while we were deciding:
+ *   A and B both read the lock and see a dead pid
+ *   B checks it is unchanged, deletes it, and takes the lock with its own live file
+ *   A checks it is unchanged (before B's delete), then deletes -- B's live lock
+ *   A takes the lock; A and B both believe they hold it
  *
- *   A reads the file, sees a dead pid
- *   B reclaims it and links its own live lock
- *   A removes the file — now B's live lock is gone — and links its own
- *   A and B both believe they hold the lock
+ * Comparing inodes between the check and the delete narrowed that window but could not close it, and
+ * CI on Linux hit it: two of eight racers won a dead lock. `proper-lockfile` has the same check-then-
+ * delete gap, and `flock` needs a native binding.
  *
- * The `expectedIno` guard closes almost all of that: A only removes the file if it is still the inode
- * A inspected, and B's lock is a different inode. POSIX has no compare-and-delete, so a window remains
- * between the stat and the rename. It is orders of magnitude tighter than read-then-delete, and it
- * needs a dead-pid lock plus two simultaneous reclaimers to matter. Closing it completely means kernel
- * advisory locks (`flock`), where death releases the lock and stale files stop existing — that needs a
- * native binding, so it is a deliberate not-yet rather than an oversight.
+ * What closes it is making one process responsible for each dead lock. Before deleting, a reclaimer
+ * must take a ticket: a file named after a hash of the content it judged, created with the same
+ * exclusive `link` as a lock. Only the ticket holder may delete a lock with that content, so while it
+ * holds the ticket nobody else can remove or replace the file (its owner is dead, a new lock cannot be
+ * linked over an existing one, and every other reclaimer of that content is refused the ticket). The
+ * holder re-reads the lock under the ticket and deletes it only if the content is still what was
+ * judged. A reclaimer that judged a lock long gone finds different content and deletes nothing.
  *
- * A plain `unlink` is used rather than a rename into quarantine. The rename bought nothing: it is no
- * more atomic with respect to the check above, and the extra file kind was one more thing to explain.
+ * Content identifies a lock well enough for this. A dead process cannot write a new lock, so a live
+ * lock never has the bytes of a dead one; and debris that recurs with the same bytes is still debris.
+ *
+ * A ticket holder that dies mid-reclaim leaves its ticket behind, which would block that lock forever.
+ * A ticket records its holder exactly like a lock does, so a ticket whose holder is dead is cleared by
+ * this same procedure, one level down, and the next attempt proceeds.
  */
-function reclaimLockFile(filePath: string, expectedIno: number): boolean {
-  try {
-    if (fs.statSync(filePath).ino !== expectedIno) {
-      // Replaced since we looked: whatever is there now is not ours to judge. Retry from the top.
-      return false;
+export function removeIfStillJudged(filePath: string, judged: string, depth = 0): boolean {
+  const ticket = `${filePath}.reclaim-${createHash('sha256').update(judged).digest('hex').slice(0, 16)}`;
+  if (writeLockFileExclusive(ticket)) {
+    try {
+      if (readRaw(filePath) !== judged) {
+        // Someone reclaimed it before we got the ticket; whatever is there now is not ours to judge.
+        return false;
+      }
+      try {
+        fs.unlinkSync(filePath);
+        return true;
+      } catch {
+        // Only something outside this protocol -- an older bica, or a person -- removes it while we hold
+        // the ticket. The path is clear either way, and the caller's next attempt settles who claims it.
+        return false;
+      }
+    } finally {
+      try {
+        fs.unlinkSync(ticket);
+      } catch {
+        // Nobody else removes a ticket whose holder is alive, so this cannot fail in practice.
+      }
     }
-    fs.unlinkSync(filePath);
-    return true;
-  } catch {
-    // Already gone, or removed by another process between the stat and the unlink. Either way the path
-    // is clear and the caller's retry settles who claims it.
+  }
+
+  // Another process holds the ticket for this exact lock. If it is alive, the reclaim is in hand.
+  if (depth >= MAX_TICKET_DEPTH) {
     return false;
   }
-}
-
-/** Inode of `filePath`, or null when it does not exist. */
-function inodeOf(filePath: string): number | null {
-  try {
-    return fs.statSync(filePath).ino;
-  } catch {
-    return null;
+  const ticketRaw = readRaw(ticket);
+  if (ticketRaw === null) {
+    // Released between our attempt and this read: the reclaim finished. The caller retries.
+    return false;
   }
+  const ticketHolder = parseLockHolder(ticketRaw);
+  if (ticketHolder === null || !isProcessAlive(ticketHolder.pid)) {
+    // Abandoned by a reclaimer that died. Clear it the same way, so the caller's next attempt can
+    // take it. The lock itself is not removed on this pass.
+    removeIfStillJudged(ticket, ticketRaw, depth + 1);
+  }
+  return false;
 }
 
 function releaseIfOurs(filePath: string): void {
@@ -195,36 +236,35 @@ function releaseIfOurs(filePath: string): void {
  * try again later.
  */
 export function tryAcquireLock(filePath: string): HeldLock | null {
-  // Bounded so a pathological churn of reclaim-and-reacquire cannot spin forever. Each iteration
-  // either wins, loses to a live holder, or removes exactly one dead/foreign file, so two rounds is
-  // already generous.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Bounded so a pathological churn cannot spin forever. A round that removes a dead or foreign file
+  // does not count against the budget: the remover must get its attempt at the vacancy it made, or a
+  // reclaim that happened to land on the last round could leave the lock free with nobody holding it.
+  for (let round = 0, fruitless = 0; fruitless < 3 && round < 10; round++) {
     if (writeLockFileExclusive(filePath)) {
       return { filePath, release: () => releaseIfOurs(filePath) };
     }
 
-    // Read the inode *before* the content, so the guard covers everything we base the decision on.
-    const ino = inodeOf(filePath);
-    if (ino === null) {
+    const raw = readRaw(filePath);
+    if (raw === null) {
+      // Released or reclaimed between our attempt and this read. Try again.
+      fruitless += 1;
       continue;
     }
-    const holder = readLockHolder(filePath);
-    if (holder !== null) {
+    const holder = parseLockHolder(raw);
+    if (holder !== null && isProcessAlive(holder.pid)) {
       // Parseable with a pid: authoritative, whatever wrote it. Liveness alone decides.
-      if (isProcessAlive(holder.pid)) {
-        return null;
-      }
-      // The owner is gone. Clear it and race for the vacancy.
-      reclaimLockFile(filePath, ino);
-      continue;
+      return null;
     }
 
-    // Unparseable. bica publishes a lock complete — content and all — in a single atomic `link`, so
-    // there is no instant at which one of ours is visible without its pid. Unparseable therefore means
-    // this file is not one of our locks: debris from a process killed mid-write by an older build, or
-    // something another tool left here. Neither is a claim on the workspace, and no amount of waiting will
-    // turn it into one, so reclaim it now rather than guessing at an age that makes it safe.
-    reclaimLockFile(filePath, ino);
+    // Either the owner is gone, or the content is unparseable. bica publishes a lock complete --
+    // content and all -- in a single atomic `link`, so there is no instant at which one of ours is
+    // visible without its pid. Unparseable therefore means this file is not one of our locks: debris
+    // from a process killed mid-write by an older build, or something another tool left here. Neither
+    // is a claim, and no amount of waiting will turn it into one, so reclaim it now rather than guessing
+    // at an age that makes it safe.
+    if (!removeIfStillJudged(filePath, raw)) {
+      fruitless += 1;
+    }
   }
   return null;
 }

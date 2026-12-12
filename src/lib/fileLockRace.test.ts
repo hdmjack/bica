@@ -131,8 +131,10 @@ describe('tryAcquireLock under real concurrency', () => {
 
 describe('reclaiming a dead lock under real concurrency', () => {
   it('lets exactly one of many simultaneous processes reclaim it', { timeout: RACE_TIMEOUT_MS }, () => {
-    // The reason unlink-then-create needed a grace period: several processes could each remove the
-    // dead file and each create their own. `rename` makes reclaiming atomic, so this needs no waiting.
+    // Every racer finds the same dead lock and wants to clear it. Checking it and deleting it are two
+    // steps, so without an election one racer could delete the live lock another had just taken in its
+    // place, and both report WON. CI on Linux caught exactly that. Only the holder of the reclaim ticket
+    // for this content may delete it, so exactly one racer clears it and one racer takes the vacancy.
     const lockPath = path.join(dir, 'locks', 'dead.lock');
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
     fs.writeFileSync(

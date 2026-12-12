@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -8,6 +9,7 @@ import {
   describeLockHolder,
   isProcessAlive,
   readLockHolder,
+  removeIfStillJudged,
   tryAcquireLock,
 } from './fileLock';
 
@@ -123,6 +125,76 @@ describe('tryAcquireLock', () => {
     }).not.toThrow();
   });
 });
+
+/** A lock or ticket recorded as held by a pid that can never be running (2^31-1 exceeds every pid_max). */
+const DEAD_HOLDER = JSON.stringify({ pid: 2147483647, acquiredAt: 'then', command: 'dead' });
+
+function ticketsIn(directory: string): string[] {
+  return fs.readdirSync(directory).filter((f) => f.includes('.reclaim-'));
+}
+
+describe('removeIfStillJudged', () => {
+  it('removes a dead lock whose content is unchanged', () => {
+    const p = lockPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, DEAD_HOLDER, 'utf8');
+    expect(removeIfStillJudged(p, DEAD_HOLDER)).toBe(true);
+    expect(fs.existsSync(p)).toBe(false);
+    expect(ticketsIn(path.dirname(p))).toEqual([]);
+  });
+
+  it('leaves alone a live lock that replaced the one it judged dead', () => {
+    // The interleaving CI hit: this process read a dead lock, and before it got round to deleting it,
+    // another process reclaimed it and took the lock. Deleting now would hand the lock to two holders.
+    const p = lockPath();
+    const taken = tryAcquireLock(p);
+    expect(taken).not.toBeNull();
+    expect(removeIfStillJudged(p, DEAD_HOLDER)).toBe(false);
+    expect(readLockHolder(p)?.pid).toBe(process.pid);
+    expect(ticketsIn(path.dirname(p))).toEqual([]);
+    taken?.release();
+  });
+
+  it('defers to a live process already reclaiming the same lock', () => {
+    const p = lockPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, DEAD_HOLDER, 'utf8');
+    // Take the ticket for this content as a live process would, mid-reclaim.
+    expect(takeTicketAsAnotherReclaimer(p, DEAD_HOLDER)).not.toBeNull();
+    expect(removeIfStillJudged(p, DEAD_HOLDER)).toBe(false);
+    expect(fs.readFileSync(p, 'utf8')).toBe(DEAD_HOLDER);
+  });
+
+  it('clears a ticket left by a reclaimer that died, so the lock is not stuck for good', () => {
+    const p = lockPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, DEAD_HOLDER, 'utf8');
+    const ticket = takeTicketAsAnotherReclaimer(p, DEAD_HOLDER);
+    expect(ticket).not.toBeNull();
+    // Rewrite the ticket as if its holder had been killed between taking it and deleting the lock.
+    fs.writeFileSync(ticket ?? '', DEAD_HOLDER, 'utf8');
+    const lock = tryAcquireLock(p);
+    expect(lock).not.toBeNull();
+    expect(readLockHolder(p)?.pid).toBe(process.pid);
+    expect(ticketsIn(path.dirname(p))).toEqual([]);
+    lock?.release();
+  });
+});
+
+/**
+ * Take the reclaim ticket for `judged` on `p`, recorded as held by this (live) process, as a concurrent
+ * reclaimer would hold it while it works. Returns the ticket's path.
+ */
+function takeTicketAsAnotherReclaimer(p: string, judged: string): string | null {
+  // The ticket name is derived from the content, so reproduce it rather than reaching into the module.
+  const hash = createHash('sha256').update(judged).digest('hex').slice(0, 16);
+  const ticket = `${p}.reclaim-${hash}`;
+  fs.writeFileSync(ticket, JSON.stringify({ pid: process.pid, acquiredAt: 'now', command: 'reclaimer' }), {
+    encoding: 'utf8',
+    flag: 'wx',
+  });
+  return ticket;
+}
 
 describe('isProcessAlive', () => {
   it('recognises this process', () => {
