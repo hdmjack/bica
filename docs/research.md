@@ -633,3 +633,25 @@ whether `pnpm install` regenerates it when the lockfile drifts.
 
 **Fix.** A declared path is protected only while `git check-ignore` says a file there would be ignored, asked
 of the rules so that an absent file still answers.
+
+### openrsync reports a vanished source file as exit 23, not 24 (2026-12-11)
+
+GNU rsync exits 24, "some files vanished before they could be transferred", when a file it listed is
+gone by the time it reads it. The rsync macOS ships, openrsync (`/usr/bin/rsync`, protocol 29),
+exits 23 for the same thing, the code for any partial transfer, so the exit code alone cannot tell a
+harmless vanished file from a real failure.
+
+Measured on macOS by copying a 2,000-file folder while a loop created and removed files, folders and
+symlinks in it: 150 of 150 copies exited 23, and the output held only three kinds of line, each for a
+path in the source that had gone:
+
+| Count | Line |
+|---|---|
+| 1,324 | `rsync(PID): error: <path>: open (2) in <cwd>: No such file or directory` |
+| 4 | `rsync(PID): warning: <path>: unreadable directory: No such file or directory` |
+| 3 | `rsync(PID): error: <path>: readlink: No such file or directory` |
+
+`rsyncGit` therefore accepts a 23 only when every line is one of these and names a path inside the
+folder being copied (0.10.23). Found because a tool kept wait files in `.git/review/` and deleted
+them constantly: every `.git` copy from that checkout failed, and the one retry met the next file.
+

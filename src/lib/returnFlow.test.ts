@@ -17,6 +17,7 @@ import {
   GIT_TRANSIENT_PATTERNS,
   gitSyncStopsRun,
   pushGitToRemote,
+  onlyFilesVanished,
   rsyncGit,
   escapeRsyncPattern,
   outputFilesInside,
@@ -357,6 +358,113 @@ describe('rsyncGit', () => {
     const vanished = answers(24);
     expect(rsyncGit(['-az'], vanished.run)).toEqual({ ran: true, exitCode: 0 });
     expect(vanished.calls).toEqual([24]);
+  });
+});
+
+// The line as openrsync printed it in the report, with the user's paths replaced.
+const OPENRSYNC_VANISHED =
+  'rsync(52649): error: /Users/me/code/app/.git/review/asks/waits/43025.json: open (2) in ' +
+  '/Users/me/code/app/.claude/worktrees/feature: No such file or directory';
+
+describe('a .git copy that failed only because files vanished', () => {
+  const GIT = '/Users/me/code/app/.git/';
+  // The other two shapes, recorded from openrsync with folders and symlinks vanishing.
+  const DIR_GONE = 'rsync(45534): warning: /Users/me/code/app/.git/review/asks/d95: unreadable directory: No such file or directory';
+  const LINK_GONE = 'rsync(45534): error: /Users/me/code/app/.git/review/asks/l12: readlink: No such file or directory';
+
+  it('is complete when every error openrsync printed is something in .git that had gone (exit 23)', () => {
+    expect(onlyFilesVanished(23, OPENRSYNC_VANISHED, GIT)).toBe(true);
+    expect(onlyFilesVanished(23, [OPENRSYNC_VANISHED, DIR_GONE, LINK_GONE, ''].join('\n'), GIT)).toBe(true);
+  });
+
+  it('is complete for GNU rsync\'s own vanished code, whatever it printed', () => {
+    expect(onlyFilesVanished(24, '', GIT)).toBe(true);
+  });
+
+  it('is a failure when anything else went wrong alongside', () => {
+    expect(
+      onlyFilesVanished(
+        23,
+        `${OPENRSYNC_VANISHED}\nrsync(52649): error: /Users/me/code/app/.git/objects/pack/p.pack: open (13) in /x: Permission denied`,
+        GIT,
+      ),
+    ).toBe(false);
+  });
+
+  it('is a failure when the missing path is not in the folder being copied', () => {
+    expect(
+      onlyFilesVanished(23, 'rsync(1): error: /remote/ws/.git/HEAD: open (2) in /x: No such file or directory', GIT),
+    ).toBe(false);
+    // A sibling whose name merely begins the same way is not inside it.
+    expect(onlyFilesVanished(23, OPENRSYNC_VANISHED, '/Users/me/code/app/.gi')).toBe(false);
+  });
+
+  it('is a failure for a 23 that says nothing, and for any other code', () => {
+    expect(onlyFilesVanished(23, '', GIT)).toBe(false);
+    expect(onlyFilesVanished(23, 'rsync error: some files could not be transferred (code 23)', GIT)).toBe(false);
+    expect(onlyFilesVanished(12, OPENRSYNC_VANISHED, GIT)).toBe(false);
+    expect(onlyFilesVanished(255, OPENRSYNC_VANISHED, GIT)).toBe(false);
+  });
+
+  it('lets rsyncGit go ahead on the first attempt instead of retrying into the next vanished file', () => {
+    const calls: number[] = [];
+    const run = () => {
+      calls.push(23);
+      return { status: 23, stdout: '', stderr: `${OPENRSYNC_VANISHED}\n` };
+    };
+    expect(rsyncGit(['-az', GIT, 'mini:~/code/app/.git/'], run)).toEqual({ ran: true, exitCode: 0 });
+    expect(calls).toHaveLength(1);
+  });
+
+  /**
+   * The real rsync on this machine, copying a folder while files and folders appear and vanish in
+   * it, as a tool's wait files do in `.git`. openrsync exits 23 for it; GNU rsync exits 24. Either
+   * way the copy must count as complete.
+   */
+  it.runIf(process.platform !== 'win32')('holds against the rsync installed here, while files vanish', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bica vanishing '));
+    const src = path.join(dir, 'src');
+    const waits = path.join(src, 'waits');
+    fs.mkdirSync(waits, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'dst'));
+    for (let i = 0; i < 2000; i += 1) {
+      fs.writeFileSync(path.join(src, `f${String(i)}`), 'x');
+    }
+    // A shell loop rather than timers here: it has to keep churning while rsync runs synchronously.
+    const churn = spawnSync('sh', ['-c', `
+      i=0; end=$(( $(date +%s) + 8 ))
+      while [ "$(date +%s)" -lt "$end" ]; do
+        i=$((i+1)); mkdir -p "$1/d$i/s"; echo w > "$1/d$i/s/a.json"; echo w > "$1/$i.json"
+        ln -sf "$i.json" "$1/l$i"
+        rm -rf "$1/d$((i-2))" "$1/$((i-3)).json" "$1/l$((i-3))"
+      done >/dev/null 2>&1 &
+      echo $!`, 'sh', waits], { encoding: 'utf8' });
+    const churner = Number(churn.stdout.trim());
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const codes: number[] = [];
+      let vanishedSeen = false;
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        const result = spawnSync('rsync', ['-az', '--delete', `${src}/`, path.join(dir, 'dst/')], {
+          encoding: 'utf8',
+        });
+        const status = result.status ?? 1;
+        codes.push(status);
+        if (status !== 0) {
+          vanishedSeen = true;
+          expect(onlyFilesVanished(status, `${result.stderr}${result.stdout}`, src), result.stderr).toBe(true);
+        }
+      }
+      // Without a vanished file the test proves nothing; with this much churn there always is one.
+      expect(vanishedSeen, `codes: ${codes.join(' ')}`).toBe(true);
+    } finally {
+      try {
+        process.kill(churner);
+      } catch {
+        // Already finished.
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

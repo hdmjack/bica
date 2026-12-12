@@ -854,8 +854,55 @@ function defaultRsyncRunner(args: readonly string[]): {
   };
 }
 
-/** rsync's code for "some files vanished before they could be transferred". */
+/** GNU rsync's code for "some files vanished before they could be transferred". */
 const RSYNC_VANISHED = 24;
+
+/** rsync's code for a partial transfer, which openrsync also uses for files that vanished. */
+const RSYNC_PARTIAL = 23;
+
+/**
+ * openrsync's lines for something in the source it listed and then found gone. Recorded from
+ * `/usr/bin/rsync` on macOS (openrsync, protocol 29) copying a folder while files, folders and
+ * symlinks were created and removed in it: these three, and nothing else, with exit 23 every time.
+ *
+ *   rsync(52649): error: <path>: open (2) in <cwd>: No such file or directory
+ *   rsync(45534): warning: <path>: unreadable directory: No such file or directory
+ *   rsync(45534): error: <path>: readlink: No such file or directory
+ *
+ * The path is captured so the caller can check it is in the folder being copied: an `ENOENT` from
+ * the receiving side would mean the remote copy is missing something, which is a real failure.
+ */
+const OPENRSYNC_VANISHED_LINE =
+  /^rsync\(\d+\): (?:error|warning): (.+?): (?:open \(2\) in .+|unreadable directory|readlink): No such file or directory$/;
+
+/**
+ * Whether an rsync that did not exit 0 failed only because files vanished while it ran.
+ *
+ * GNU rsync says so with its own exit code. openrsync, which is the rsync macOS ships, exits 23 as for
+ * any partial transfer, so the only way to tell is that every error it printed is a file that had
+ * gone. Anything else in the output -- a permission error, a broken connection, a full disk -- means
+ * a real failure, and a 23 with no output is not assumed to be harmless either.
+ */
+export function onlyFilesVanished(status: number, output: string, sourceDir: string): boolean {
+  if (status === RSYNC_VANISHED) {
+    return true;
+  }
+  if (status !== RSYNC_PARTIAL) {
+    return false;
+  }
+  const inside = ensureTrailingSlash(sourceDir);
+  const lines = output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  return (
+    lines.length > 0 &&
+    lines.every((line) => {
+      const gone = OPENRSYNC_VANISHED_LINE.exec(line)?.[1];
+      return gone !== undefined && gone.startsWith(inside);
+    })
+  );
+}
 
 /**
  * One `.git` pass, retried once.
@@ -863,8 +910,10 @@ const RSYNC_VANISHED = 24;
  * A repository somebody is using changes under the copy. The transient files are excluded, but a
  * pack written by a fetch or a `gc` can still appear or go part-way through, so one failure earns one
  * more attempt -- which, against a tree that has stopped moving, is a complete copy. A file that
- * vanished (24) is not a failure at all: what vanishes from `.git` is by nature something git was
- * about to remove.
+ * vanished is not a failure at all: what vanishes from `.git` is something git, or a tool keeping its
+ * own files there, was removing, and the next copy's `--delete` takes it off the remote too. On a Mac
+ * that has to be read from the output, see {@link onlyFilesVanished}: every run from a repository
+ * whose `.git` held a tool's constantly changing wait files failed there, retry and all.
  */
 export function rsyncGit(
   args: string[],
@@ -872,13 +921,15 @@ export function rsyncGit(
 ): PullResult {
   let code = 0;
   let said = '';
+  // The source is the one before last, as every caller passes it.
+  const sourceDir = args.at(-2) ?? '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const result = run(args);
-    code = result.status === RSYNC_VANISHED ? 0 : result.status;
+    said = `${result.stderr}${result.stdout}`.trim();
+    code = onlyFilesVanished(result.status, said, sourceDir) ? 0 : result.status;
     if (code === 0) {
       return { ran: true, exitCode: 0 };
     }
-    said = `${result.stderr}${result.stdout}`.trim();
   }
   const hint = idleLimitHint(code);
   process.stderr.write(

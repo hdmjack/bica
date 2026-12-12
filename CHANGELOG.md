@@ -3,6 +3,20 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.23 — 2026-12-11
+
+### Fixed
+- **A file that vanished from `.git` during the copy stopped the run on a Mac.** Reported from a worktree
+  whose `.git` held a tool's short-lived wait files, created and deleted constantly while many sessions
+  ran: `[bica] .git sync rsync exited 23: rsync(52649): error: …/.git/review/asks/waits/43025.json: open
+  (2) in …: No such file or directory`, then exit 94 and nothing ran. bica has meant to ignore files that
+  vanish from `.git` during the copy, but recognised them only by GNU rsync's exit 24. The rsync macOS
+  ships (openrsync) exits 23, as for any partial transfer, so on a Mac the harmless case stopped the
+  run, and the one retry met the next vanishing file. A `.git` copy now counts as complete when every
+  line openrsync printed is something inside the folder being copied that was no longer there: a file
+  it could not open, a folder it could not read, or a link it could not read, each with `No such file
+  or directory`. Anything else in the output still stops the run.
+
 ## 0.10.22 — 2026-12-09
 
 ### Fixed
