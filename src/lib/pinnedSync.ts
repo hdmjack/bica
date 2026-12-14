@@ -41,6 +41,13 @@ const NEVER_PUSHED_PATHS: readonly string[] = ['.git'];
  * excluded tree — the workspace's `node_modules` survives, which is the whole point of reusing it.
  * `--delete-excluded` would destroy that and is deliberately not used.
  *
+ * The excludes are *perishable* (`-p`), which rsync ignores inside a directory it is deleting. Without
+ * that, a directory this tree does not have but whose remote copy holds excluded content -- a package
+ * another checkout synced, with the `node_modules` its install put there -- could not be deleted:
+ * rsync warned "not empty, cannot delete", exited 0, and left the directory and its `node_modules`
+ * behind. `node_modules` of directories that still exist here are untouched, since those directories
+ * are not being deleted.
+ *
  * Pure, for testability.
  */
 export function buildPinnedPushArgs(options: {
@@ -81,7 +88,7 @@ export function buildPinnedPushArgs(options: {
     // ends up compiling against files that existed a moment ago.
     '-i',
     ...includes.map((p) => `--filter=+ ${p}`),
-    ...Array.from(new Set(excludes)).map((p) => `--filter=- ${p}`),
+    ...Array.from(new Set(excludes)).map((p) => `--filter=-p ${p}`),
     options.source,
     options.dest,
   ];

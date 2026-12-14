@@ -82,6 +82,11 @@ import {
   WorkspaceInUseError,
 } from './lib/pinnedRun';
 import {
+  readSessionConflicts,
+  removeRemoteTrees,
+  settleRemoteOnlyTrees,
+} from './lib/remoteOnlyTrees';
+import {
   claimPathExpr,
   claimPredatesBoot,
   describeClaim,
@@ -1251,6 +1256,32 @@ async function runWithLiveSession(options: {
       process.stderr.write(`${warn('[bica]')} ${line}\n`);
     }
     return SYNC_NOT_READY_EXIT;
+  }
+  // A remote-only directory holding ignored content survives the mirror -- see `remoteOnlyTrees.ts`.
+  // Settled before the hold, whose own flush then delivers whatever was edited in the meantime.
+  {
+    mutagenSyncFlush(repoRoot, sessionName);
+    const trees = settleRemoteOnlyTrees({
+      readConflicts: () => readSessionConflicts(sessionName),
+      removeTrees: (roots) =>
+        removeRemoteTrees(prep.config.sshHost, prep.config.remoteWorkspacePath, roots),
+      flush: () => mutagenSyncFlush(repoRoot, sessionName),
+    });
+    if (trees.removed.length > 0) {
+      process.stderr.write(
+        `${dim('[bica]')} ${dim(`Removed from the workspace, which had them and this checkout does not: ${trees.removed.join(', ')}`)}\n`,
+      );
+    }
+    if (trees.kind === 'unsettled') {
+      process.stderr.write(
+        `${warn('[bica]')} The workspace is not a copy of this checkout, so nothing ran. ` +
+          (trees.removeFailed
+            ? 'These paths are on the remote and not here, and removing them failed: '
+            : 'The sync could not settle these paths: ') +
+          `${trees.remaining.join(', ')}. \`mutagen sync list -l ${sessionName}\` shows the conflicts.\n`,
+      );
+      return SYNC_NOT_READY_EXIT;
+    }
   }
   // Whatever was edited here before this point is on the remote before the command starts. From here
   // the sync leaves the workspace alone until the run is over: see `holdSyncStill`.

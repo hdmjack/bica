@@ -3,6 +3,26 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.25 — 2026-12-14
+
+### Fixed
+- **A directory another checkout had synced into a shared workspace survived the next run's sync.**
+  Reported against 0.10.22: two checkouts shared `~/code/float-javascript-4`, and after the one on a
+  newer master ran, the other still found `tools/mobile-e2e-accounts/` there. pnpm counted it as a
+  workspace package and the frozen-lockfile install failed over a `package.json` the checkout did not
+  have. The directory held `node_modules` from the other checkout's install, which the sync is told to
+  leave alone, and neither sync removes a directory that holds content it is ignoring. Mutagen kept the
+  whole directory, `package.json` included, and recorded a conflict that nothing read; rsync removed
+  the `package.json` but kept the directory and its `node_modules`, with a warning and exit 0.
+  A live run now reads the session's conflicts after the first flush. A directory whose remote copy is
+  nothing but ignored content is removed on the remote and the sync flushed again, and the run says
+  which paths it removed. Any other conflict refuses the run with exit 94, naming the paths, rather
+  than running against a workspace that is not a copy of the checkout. A pinned push marks its
+  excludes perishable (`--filter=-p`), which rsync ignores inside a directory it is deleting, so the
+  same directory goes in one pass; `node_modules` of directories the checkout still has are untouched.
+  An older version syncing into the same workspace still leaves such a directory behind, and this
+  version removes it on its next run.
+
 ## 0.10.24 — 2026-12-12
 
 ### Fixed

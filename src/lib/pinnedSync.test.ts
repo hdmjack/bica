@@ -32,31 +32,31 @@ describe('buildPinnedPushArgs', () => {
   });
 
   it('excludes .git, which is mirrored by its own rsync with its own --delete scope', () => {
-    expect(args({})).toContain('--filter=- .git');
+    expect(args({})).toContain('--filter=-p .git');
   });
 
   it('excludes .bica, which is local-only state (locks, fingerprints, pinned worktrees)', () => {
-    expect(args({})).toContain('--filter=- .bica');
+    expect(args({})).toContain('--filter=-p .bica');
   });
 
   it('turns each configured ignore path into an exclude', () => {
     const out = args({ syncIgnorePaths: ['node_modules', 'dist'] });
-    expect(out).toContain('--filter=- node_modules');
-    expect(out).toContain('--filter=- dist');
+    expect(out).toContain('--filter=-p node_modules');
+    expect(out).toContain('--filter=-p dist');
   });
 
   it('turns a Mutagen negation into an include ordered before the excludes', () => {
     // rsync is first-match-wins, so a re-include is only meaningful ahead of the rule it overrides.
     const out = args({ syncIgnorePaths: ['dist', '!dist/keep'] });
     expect(out.indexOf('--filter=+ dist/keep')).toBeLessThan(
-      out.indexOf('--filter=- dist'),
+      out.indexOf('--filter=-p dist'),
     );
   });
 
   it('ignores whitespace-only and bare-negation entries', () => {
     const out = args({ syncIgnorePaths: ['  ', '!', ' dist '] });
-    expect(out).toContain('--filter=- dist');
-    expect(out).not.toContain('--filter=- ');
+    expect(out).toContain('--filter=-p dist');
+    expect(out).not.toContain('--filter=-p ');
     expect(out).not.toContain('--filter=+ ');
   });
 
@@ -75,8 +75,8 @@ describe('buildPinnedPushArgs', () => {
       syncIgnorePaths: [],
       returnFlowPaths: ['**/*.snap', '*.log'],
     });
-    expect(out).toContain('--filter=- **/*.snap');
-    expect(out).toContain('--filter=- *.log');
+    expect(out).toContain('--filter=-p **/*.snap');
+    expect(out).toContain('--filter=-p *.log');
   });
 
   it('deduplicates excludes so a path listed twice yields one rule', () => {
@@ -86,8 +86,8 @@ describe('buildPinnedPushArgs', () => {
       syncIgnorePaths: ['.git', 'dist'],
       returnFlowPaths: ['dist'],
     });
-    expect(out.filter((a) => a === '--filter=- .git')).toHaveLength(1);
-    expect(out.filter((a) => a === '--filter=- dist')).toHaveLength(1);
+    expect(out.filter((a) => a === '--filter=-p .git')).toHaveLength(1);
+    expect(out.filter((a) => a === '--filter=-p dist')).toHaveLength(1);
   });
 
   it('ends with source then dest', () => {
