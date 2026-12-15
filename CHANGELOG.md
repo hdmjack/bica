@@ -3,6 +3,16 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.27 — 2026-12-15
+
+### Changed
+- **Dependencies upgraded to their latest releases.** `chalk` 6, `es-toolkit` 1.54, `tsx` 4.23 and
+  `yaml` 2.9 are what an install now pulls in; `chalk` 6 needs Node 22, which bica already required.
+  For development: vitest 5 (which takes `vite` as a peer, now listed directly at 8.4), eslint 10.17,
+  typescript-eslint 8.76 and `@types/node` 26. `pnpm audit` goes from 30 advisories to none; all 30
+  were in development tools, none in what an install ships. TypeScript stays on 6.0: typescript-eslint
+  8.76 refuses to load under TypeScript 7, its canary included.
+
 ## 0.10.26 — 2026-12-15
 
 ### Fixed
