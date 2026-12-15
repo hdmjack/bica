@@ -3,6 +3,15 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.28 — 2026-12-15
+
+### Changed
+- **Development only: lint is oxlint, and the typecheck is TypeScript 7.** ESLint's TypeScript plugin
+  will not load under TypeScript 7, so the 20 rules bica used (typescript-eslint's recommended set,
+  with `_`-prefixed arguments allowed to go unused) moved to oxlint, converted by `@oxlint/migrate`
+  rule for rule. `pnpm lint` and `pnpm typecheck` are unchanged as commands. Nothing an install ships
+  is affected.
+
 ## 0.10.27 — 2026-12-15
 
 ### Changed

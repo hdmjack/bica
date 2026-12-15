@@ -1,6 +1,6 @@
 {
   "name": "bica",
-  "version": "0.10.27",
+  "version": "0.10.28",
   "description": "Remote workspace CLI — file sync, SSH, and argv-safe remote commands",
   "license": "MIT",
   "author": "Haakon Jack",
@@ -33,7 +33,7 @@
   "scripts": {
     "build": "node ./scripts/build.cjs",
     "dev": "node ./scripts/dev.cjs",
-    "lint": "eslint . --quiet",
+    "lint": "oxlint --quiet",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
@@ -47,10 +47,8 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/prompts": "^2.4.9",
-    "@typescript-eslint/eslint-plugin": "^8.76.0",
-    "@typescript-eslint/parser": "^8.76.0",
-    "eslint": "^10.17.0",
-    "typescript": "^6.0.3",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
