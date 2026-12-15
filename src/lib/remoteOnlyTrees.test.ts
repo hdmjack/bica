@@ -8,6 +8,7 @@ import { buildPinnedPushArgs } from './pinnedSync';
 import {
   type MutagenConflict,
   buildRemoveTreesScript,
+  describeConflict,
   parseSessionConflicts,
   partitionConflicts,
   readSessionConflicts,
@@ -24,6 +25,29 @@ const LISTED = JSON.stringify([
         alphaChanges: [{ path: 'tools/extra', old: null, new: null }],
         betaChanges: [
           { path: 'tools/extra/node_modules', old: null, new: { kind: 'untracked' } },
+        ],
+      },
+    ],
+  },
+]);
+
+/**
+ * As Mutagen 0.18.1 listed it, for a workspace-only absolute symlink, `.vscode/extensions/link`: the
+ * report against 0.10.25.
+ */
+const LISTED_ABSOLUTE_SYMLINK = JSON.stringify([
+  {
+    name: 's',
+    conflicts: [
+      {
+        root: '.vscode/extensions',
+        alphaChanges: [{ path: '.vscode/extensions', old: null, new: null }],
+        betaChanges: [
+          {
+            path: '.vscode/extensions/link',
+            old: null,
+            new: { kind: 'problematic', problem: 'invalid symbolic link: target is absolute' },
+          },
         ],
       },
     ],
@@ -62,17 +86,34 @@ describe('partitionConflicts', () => {
     });
   });
 
+  it('removes a tree whose remote side is content Mutagen cannot sync, such as an absolute symlink', () => {
+    const conflicts = parseSessionConflicts(LISTED_ABSOLUTE_SYMLINK) ?? [];
+    expect(partitionConflicts(conflicts)).toEqual({ removable: ['.vscode/extensions'], other: [] });
+  });
+
   it('leaves anything else to be reported', () => {
-    expect(partitionConflicts([conflict('a', ['untracked', 'file']), conflict('b', [])])).toEqual({
-      removable: [],
-      other: ['a', 'b'],
-    });
+    const { removable, other } = partitionConflicts([
+      conflict('a', ['untracked', 'file']),
+      conflict('b', []),
+    ]);
+    expect(removable).toEqual([]);
+    expect(other.map((c) => c.root)).toEqual(['a', 'b']);
   });
 
   it('never removes a root that is empty or climbs out of the workspace', () => {
     for (const root of ['', '/etc', '../x', 'a/../../b', 'a//b', '.']) {
       expect(partitionConflicts([conflict(root, ['untracked'])]).removable).toEqual([]);
     }
+  });
+});
+
+describe('describeConflict', () => {
+  it('says what the remote holds and why, since the session is gone by the time anyone looks', () => {
+    const [c] = parseSessionConflicts(LISTED_ABSOLUTE_SYMLINK) ?? [];
+    expect(describeConflict(c!)).toBe(
+      '.vscode/extensions: remote has .vscode/extensions/link (invalid symbolic link: target is absolute)',
+    );
+    expect(describeConflict(conflict('y', ['file']))).toBe('y: remote has y/x (file)');
   });
 });
 
@@ -105,7 +146,7 @@ describe('settleRemoteOnlyTrees', () => {
       },
       flush: () => true,
     });
-    expect(out).toMatchObject({ kind: 'unsettled', remaining: ['y'] });
+    expect(out).toMatchObject({ kind: 'unsettled', remaining: ['y: remote has y/x (file)'] });
   });
 
   it('refuses when the removal fails', () => {
@@ -114,7 +155,11 @@ describe('settleRemoteOnlyTrees', () => {
       removeTrees: () => false,
       flush: () => true,
     });
-    expect(out).toMatchObject({ kind: 'unsettled', remaining: ['x'], removeFailed: true });
+    expect(out).toMatchObject({
+      kind: 'unsettled',
+      remaining: ['x: remote has x/x (untracked)'],
+      removeFailed: true,
+    });
   });
 
   it('proceeds as before when Mutagen cannot list conflicts', () => {
@@ -194,6 +239,46 @@ describe.skipIf(!hasMutagen)('a live sync over a workspace another tree filled',
       for (const s of ['a', 'b']) {
         spawnSync('mutagen', ['sync', 'terminate', `${name}-${s}`], { stdio: 'ignore' });
       }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(!hasMutagen)('a live sync over a workspace holding an absolute symlink', () => {
+  it('removes the symlink the tree does not have, and the run can go ahead', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bica remote-only symlink '));
+    const tree = path.join(dir, 'tree');
+    const workspace = path.join(dir, 'workspace');
+    fs.mkdirSync(path.join(tree, '.vscode'), { recursive: true });
+    fs.writeFileSync(path.join(tree, '.vscode', 'settings.json'), '{}');
+    fs.mkdirSync(path.join(workspace, '.vscode', 'extensions'), { recursive: true });
+    fs.symlinkSync(dir, path.join(workspace, '.vscode', 'extensions', 'link'));
+    const name = `bica-test-remote-symlink-${String(process.pid)}-${String(Date.now())}`;
+    const mutagen = (...args: string[]) => spawnSync('mutagen', args, { encoding: 'utf8' });
+    try {
+      const created = mutagen(
+        'sync', 'create', '--name', name, '--sync-mode', 'one-way-replica', '--ignore', 'node_modules', tree, workspace,
+      );
+      expect(created.status, created.stderr).toBe(0);
+      expect(mutagen('sync', 'flush', name).status).toBe(0);
+      // What 0.10.25 refused over: Mutagen lists the link as problematic and leaves it.
+      expect(fs.lstatSync(path.join(workspace, '.vscode', 'extensions', 'link')).isSymbolicLink()).toBe(true);
+
+      const out = settleRemoteOnlyTrees({
+        readConflicts: () => readSessionConflicts(name),
+        removeTrees: (roots) => {
+          for (const r of roots) {
+            fs.rmSync(path.join(workspace, r), { recursive: true, force: true });
+          }
+          return true;
+        },
+        flush: () => mutagen('sync', 'flush', name).status === 0,
+      });
+      expect(out).toEqual({ kind: 'clean', removed: ['.vscode/extensions'] });
+      expect(fs.existsSync(path.join(workspace, '.vscode', 'extensions'))).toBe(false);
+      expect(fs.existsSync(path.join(workspace, '.vscode', 'settings.json'))).toBe(true);
+    } finally {
+      mutagen('sync', 'terminate', name);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

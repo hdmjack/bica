@@ -3,6 +3,21 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.26 — 2026-12-15
+
+### Fixed
+- **A run from a second checkout was refused over a symlink only the workspace had.** Reported against
+  0.10.25 from a git worktree sharing `~/code/float-javascript` with the main checkout: every run exited
+  94, "The sync could not settle these paths: .vscode/extensions". The main checkout has an ignored
+  symlink there pointing at an absolute local path; the worktree does not. Mutagen's default symlink
+  mode refuses absolute targets, lists the link as `problematic` rather than ignored, and will not
+  delete it, so 0.10.25's clean-up, which removed only ignored content, left it and refused the run.
+  Content Mutagen cannot sync is now removed the same way as content it ignores, when the checkout does
+  not have the path.
+- **The refusal pointed at a session that no longer existed.** Exit 94 said to run
+  `mutagen sync list -l <session>`, but the session ends with the run, so the command found nothing.
+  The message now says, for each path, what the remote holds there and why Mutagen would not touch it.
+
 ## 0.10.25 — 2026-12-14
 
 ### Fixed

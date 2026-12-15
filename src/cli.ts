@@ -1278,7 +1278,7 @@ async function runWithLiveSession(options: {
           (trees.removeFailed
             ? 'These paths are on the remote and not here, and removing them failed: '
             : 'The sync could not settle these paths: ') +
-          `${trees.remaining.join(', ')}. \`mutagen sync list -l ${sessionName}\` shows the conflicts.\n`,
+          `${trees.remaining.join('; ')}.\n`,
       );
       return SYNC_NOT_READY_EXIT;
     }
