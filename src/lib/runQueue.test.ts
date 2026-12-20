@@ -64,9 +64,19 @@ function endProcess(pid: number): void {
 interface Gate {
   done: Promise<{ code: number | null; stderr: string; ms: number }>;
   exited: () => boolean;
+  /** What it has written to stderr so far. */
+  stderr: () => string;
 }
 
-/** Run the gate as the remote would, without waiting for it. */
+/**
+ * Run the gate as the remote would, without waiting for it.
+ *
+ * In its own process group, so that the cleanup's group kill reaches it. A test can end with a gate
+ * still in line, and one left running outlives the test and its temp directory: with the directory
+ * gone it cannot take the lock again, so it retries forever. Before the gate had its own group the
+ * kill missed it, and every run of this file left a few such loops behind, each forking several times
+ * a second -- a couple of hundred of them were enough to make unrelated tests miss their timeouts.
+ */
 function gate(options: {
   runId: string;
   pid: number;
@@ -79,7 +89,11 @@ function gate(options: {
   const child = spawn(
     '/bin/sh',
     ['-s', '--', dir, options.runId, String(options.pid), String(options.limit), options.claim ?? 'ws'],
-    { env: { ...process.env, BICA_QUEUE_POLL: options.poll ?? '0.2' }, stdio: ['pipe', 'ignore', 'pipe'] },
+    {
+      env: { ...process.env, BICA_QUEUE_POLL: options.poll ?? '0.2' },
+      stdio: ['pipe', 'ignore', 'pipe'],
+      detached: true,
+    },
   );
   spawned.push(child);
   let stderr = '';
@@ -94,10 +108,34 @@ function gate(options: {
       resolve({ code, stderr, ms: Date.now() - started });
     });
   });
-  return { done, exited: () => finished };
+  return { done, exited: () => finished, stderr: () => stderr };
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Wait until a gate has taken its place in line. It says "Queued" only after writing its entry under
+ * `wait/` and letting go of the lock, so once that line is out the entry is there for anyone to read.
+ *
+ * A fixed sleep stood here once, and under load -- CI runs two suites at once on four cores -- a gate
+ * could take longer than that just to start, so a test read the queue before the run it was about
+ * had joined it and reported a fault the queue does not have.
+ *
+ * The timeout is under the suite's thirty seconds, so a gate that never queues fails here, with what
+ * it said, rather than as a bare test timeout.
+ */
+async function queued(g: Gate, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!/\[bica\] Queued:/.test(g.stderr())) {
+    if (g.exited()) {
+      throw new Error(`the gate exited without queueing: ${JSON.stringify(g.stderr())}`);
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`the gate did not queue within ${String(timeoutMs)}ms: ${JSON.stringify(g.stderr())}`);
+    }
+    await sleep(20);
+  }
+}
 
 function held(): string[] {
   return fs.existsSync(path.join(dir, 'held')) ? fs.readdirSync(path.join(dir, 'held')).sort() : [];
@@ -122,7 +160,7 @@ describe('the queue gate, executed', () => {
     await gate({ runId: '1', pid: holder, limit: 1 }).done;
 
     const second = gate({ runId: '2', pid: liveProcess(), limit: 1 });
-    await sleep(700);
+    await queued(second);
     expect(second.exited()).toBe(false);
     expect(waiting()).toHaveLength(1);
 
@@ -142,9 +180,9 @@ describe('the queue gate, executed', () => {
     // free B will see it long before A does, and must still not take it.
     const aPid = liveProcess();
     const a = gate({ runId: 'A', pid: aPid, limit: 1, poll: '1.5' });
-    await sleep(400);
+    await queued(a);
     const b = gate({ runId: 'B', pid: liveProcess(), limit: 1, poll: '0.1' });
-    await sleep(400);
+    await queued(b);
 
     endProcess(holder);
     await sleep(900);
@@ -174,15 +212,14 @@ describe('the queue gate, executed', () => {
 
     const deadPid = liveProcess();
     const dead = gate({ runId: 'X', pid: deadPid, limit: 1 });
-    await sleep(400);
+    await queued(dead);
     const live = gate({ runId: 'Y', pid: liveProcess(), limit: 1 });
-    await sleep(400);
+    await queued(live);
     // X is first in line; its run is killed outright, with nothing running to tidy up after it.
     endProcess(deadPid);
     endProcess(holder);
 
     expect((await live.done).code).toBe(0);
-    void dead;
   });
 
   it('gives a slot back when its holder is killed without any cleanup running', async () => {
@@ -324,10 +361,11 @@ describe('bica queue', () => {
   it('lists, from a real queue directory, who is running and who is waiting in order', async () => {
     const holder = liveProcess();
     await gate({ runId: '10', pid: holder, limit: 1, claim: 'code_a' }).done;
+    // Each waiter is in line before the next one starts, so the order they arrived in is known.
     const w1 = gate({ runId: '20', pid: liveProcess(), limit: 1, claim: 'code_b' });
-    await sleep(400);
+    await queued(w1);
     const w2 = gate({ runId: '30', pid: liveProcess(), limit: 1, claim: 'code_c' });
-    await sleep(400);
+    await queued(w2);
 
     const quoted = `'${dir}'`;
     const r = spawnSync('/bin/sh', ['-s'], { input: buildQueueStatusScript(quoted), encoding: 'utf8' });
@@ -335,8 +373,6 @@ describe('bica queue', () => {
     expect(state.running.map((e) => [e.runId, e.workspace])).toEqual([['10', 'code_a']]);
     expect(state.waiting.map((e) => e.runId)).toEqual(['20', '30']);
     expect(state.autoLimit).toBeGreaterThanOrEqual(1);
-    void w1;
-    void w2;
   });
 
   it('groups the commands of a run into one entry, and describes it plainly', () => {

@@ -3,6 +3,25 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.33 — 2026-12-20
+
+### Fixed
+- **The run-queue tests could fail on a busy machine with no fault in the queue.** Caught by CI's
+  two-suites-at-once job for 0.10.27: `bica queue` listed one waiting run where the test expected two.
+  The tests started a waiting run, slept a fixed 400 or 700 ms, and then read the queue, assuming the
+  run had joined it by then. On four cores running two suites, a gate could take longer than that just
+  to start, so the read came before the run was in line. Running four suites at once on a laptop
+  reproduced it, in this test and in the one that holds a run back at the limit. The queue itself was
+  right: a gate writes its entry atomically, under the queue's lock, before it says `Queued`. The tests
+  now wait for that line, which the gate prints only once its entry is on disk, so they check the same
+  things, exactly as strictly, without guessing how long a busy machine takes.
+- **The run-queue tests left shell loops running after they finished.** A test can end with a gate
+  still in line. The cleanup killed it by process group, but the gate did not lead one, so it survived,
+  and once the test deleted its temp directory it retried the queue's lock forever. Each run of the file
+  left about three; a laptop that had run it a few dozen times had over two hundred, forking several
+  times a second, and unrelated tests began missing their timeouts. The test now starts each gate in its
+  own process group, so the cleanup ends it. Neither change touches bica itself.
+
 ## 0.10.32 — 2026-12-20
 
 ### Fixed
