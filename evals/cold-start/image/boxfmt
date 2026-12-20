@@ -1,0 +1,13 @@
+#!/bin/bash
+# A stand-in for a formatter that only exists on the build box: strips trailing whitespace.
+set -euo pipefail
+[ "$#" -gt 0 ] || { echo "usage: boxfmt <path>..." >&2; exit 64; }
+n=0
+while IFS= read -r -d '' f; do
+  if grep -q '[[:space:]]$' "$f"; then
+    sed -i 's/[[:space:]]*$//' "$f"
+    echo "formatted $f"
+    n=$((n + 1))
+  fi
+done < <(find "$@" -type f -name '*.mjs' -print0)
+echo "boxfmt: $n file(s) changed"

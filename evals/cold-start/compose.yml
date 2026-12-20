@@ -1,0 +1,18 @@
+services:
+  buildbox:
+    build: .
+    image: bica-coldstart
+    hostname: buildbox
+    init: true
+    environment:
+      ROLE: buildbox
+      REMOTE_KIND: ${REMOTE_KIND:-friendly}
+
+  laptop:
+    image: bica-coldstart
+    hostname: laptop
+    init: true
+    environment:
+      ROLE: laptop
+    depends_on:
+      - buildbox

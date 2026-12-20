@@ -1,0 +1,6 @@
+# Added by `run.sh <task> --manual`: makes the test laptop reachable over ssh from this machine, and
+# from nowhere else, so an agent that lives in a desktop app can be pointed at it.
+services:
+  laptop:
+    ports:
+      - "127.0.0.1:${BICA_COLDSTART_PORT:-2222}:22"

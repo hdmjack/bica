@@ -1,0 +1,13 @@
+{
+  "name": "sample-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "format": "boxfmt src"
+  },
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
