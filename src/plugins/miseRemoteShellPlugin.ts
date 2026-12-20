@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { miseInstallPathLines } from '../lib/miseInstallPaths';
 import type { AutoDiscoverContext, RemoteShellPlugin } from './types';
 
 const MISE_SPEC_FILES = ['mise.toml', '.mise.toml', '.tool-versions'] as const;
@@ -53,11 +54,7 @@ export const miseRemoteShellPlugin: RemoteShellPlugin = {
     const pathBoost = shBlock(
       'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/pnpm:$PATH"',
     );
-    const misePaths = shBlock(
-      'for _d in "$HOME/.local/share/mise/installs/pnpm"/*/; do [ -d "$_d" ] && PATH="${_d%/}:$PATH"; done',
-      'for _d in "$HOME/.local/share/mise/installs/node"/*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done',
-      'export PATH="$PATH"',
-    );
+    const misePaths = shBlock(...miseInstallPathLines());
     const removeQuarantine = shBlock(
       'xattr -dr com.apple.quarantine "$HOME/.local/share/mise/installs" 2>/dev/null || true',
     );

@@ -3,6 +3,19 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.31 — 2026-12-19
+
+### Fixed
+- **Every command failed on a remote that has zsh and does not have mise.** `bica run hostname` printed
+  `zsh:2: no matches found: /home/dev/.local/share/mise/installs/pnpm/*/` and exited 1, straight after
+  `bica doctor` had said "Ready". The script in front of every command loops over mise's install
+  directories with a glob. With nothing to match, sh and bash pass the pattern through to a test that
+  rejects it; zsh stops the script. Commands run under a login zsh by default, so this was every command
+  on such a machine, and a machine with mise never showed it. The loops now sit in a function that lets
+  an unmatched glob expand to nothing under zsh, for the length of that function only: the option is
+  restored before the command, so a glob of yours that matches nothing behaves as it always did.
+  `BICA_LOGIN_SHELL=bash` was the way round it and is no longer needed for this.
+
 ## 0.10.30 — 2026-12-19
 
 ### Fixed

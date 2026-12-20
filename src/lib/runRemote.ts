@@ -23,6 +23,7 @@ import {
   recordLostCommand,
 } from './remoteCommandEnd';
 import type { CommandEndOutcome } from './remoteCommandEnd';
+import { miseInstallPathLines } from './miseInstallPaths';
 import { PROCESS_TREE_SH } from './remoteProcessTree';
 import { buildQueueGate, resolveQueueLimit } from './runQueue';
 import type { QueueLimit } from './runQueue';
@@ -624,11 +625,7 @@ function defaultRemoteToolingPreamble(): string {
     shBlock(
       'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/pnpm:$PATH"',
     ) +
-    shBlock(
-      'for _d in "$HOME/.local/share/mise/installs/pnpm"/*/; do [ -d "$_d" ] && PATH="${_d%/}:$PATH"; done',
-      'for _d in "$HOME/.local/share/mise/installs/node"/*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done',
-      'export PATH="$PATH"',
-    )
+    shBlock(...miseInstallPathLines())
   );
 }
 
