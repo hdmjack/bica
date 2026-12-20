@@ -1,4 +1,4 @@
-import { readLocalBicaSettings } from '../localBicaSettings';
+import { resolveHostSettings } from '../hostSettings';
 
 /**
  * A first-come-first-served limit on how many runs execute on a remote at once.
@@ -55,7 +55,7 @@ export function resolveQueueLimit(
     fromEnv !== undefined && fromEnv !== ''
       ? { value: fromEnv, source: ENV_MAX_RUNS }
       : (() => {
-          const local = readLocalBicaSettings(repoRoot).maxRuns;
+          const local = resolveHostSettings(repoRoot).maxRuns;
           return local === undefined
             ? undefined
             : { value: local, source: '.bica/local.yml maxRuns' };

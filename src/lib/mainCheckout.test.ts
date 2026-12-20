@@ -75,9 +75,21 @@ describe('a linked worktree and its main checkout', () => {
     expect(done.absent).toEqual([path.join('.bica', 'local.yml')]);
   });
 
-  it('points the missing-host error at the main checkout that has one', () => {
+  it('runs a worktree with no local.yml on the main checkout’s host, with no copying', () => {
+    // It used to refuse here and point at `bica init --from-main`. The host is now read through;
+    // the copy is still how to ask for the main checkout's remote path as well. See hostSettings.ts.
     vi.stubEnv('BICA_SSH_HOST', '');
-    expect(() => loadRemoteEnvConfig(worktree)).toThrow(/bica init --from-main/);
-    expect(() => loadRemoteEnvConfig(main)).not.toThrow();
+    vi.stubEnv('BICA_REMOTE_PATH', '');
+    vi.stubEnv('BICA_HOST', '');
+    expect(loadRemoteEnvConfig(worktree).sshHost).toBe('mini');
+    expect(loadRemoteEnvConfig(worktree).remoteWorkspacePath).not.toBe('~/code/x');
+    expect(loadRemoteEnvConfig(main).remoteWorkspacePath).toBe('~/code/x');
+  });
+
+  it('still refuses when neither checkout names a host', () => {
+    vi.stubEnv('BICA_SSH_HOST', '');
+    vi.stubEnv('BICA_HOST', '');
+    fs.rmSync(path.join(main, '.bica'), { recursive: true });
+    expect(() => loadRemoteEnvConfig(worktree)).toThrow(/SSH host not configured.*bica hosts add/s);
   });
 });

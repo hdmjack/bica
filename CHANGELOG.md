@@ -3,6 +3,48 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.29 — 2026-12-19
+
+### Added
+- **A checkout can name more than one machine, and `bica --host <name>` picks one for a command.**
+  `hosts:` in `.bica/local.yml` lists them beside the default `sshHost`; an entry with nothing under it
+  is `ssh <name>` at the default host's remote path, and `sshHost`, `remotePath`, `buildDir` and `maxRuns`
+  can each be set per machine. `BICA_HOST=<name>` does what the flag does. Running against a second
+  machine already worked by exporting `BICA_SSH_HOST`, because the sync, the lease and the install record
+  are all kept per machine; what was missing was a name for it, a default, and a refusal when the name is
+  wrong.
+  - **`--host` is read only before the subcommand.** Every other global is taken from the whole command
+    line, and this one cannot be: `bica run pnpm dev --host` must reach the dev server. `bica run --host
+    pc …` is refused with the right form.
+  - **A name nothing defines is an error that lists the names that exist.** It does not fall back to the
+    default machine.
+  - **`bica hosts` lists them; `bica hosts add <name>` and `bica hosts remove <name>` edit the file.** No
+    prompt, so it works without a terminal. The first host added to a checkout becomes its default.
+  - **A named host wins over `BICA_SSH_HOST`.** The variable is often exported for a whole shell; naming
+    a machine for one command is the more specific instruction.
+
+### Changed
+- **A git worktree with no `.bica/local.yml` runs on its main checkout's host.** It used to have no host
+  at all, and said to run `bica init --from-main`. Seen in a repository where 30 of 52 worktrees had no
+  `local.yml`: every agent starting in one had to discover that and pass the host by hand. A worktree now
+  takes the default host, the named hosts and `maxRuns` from the main checkout, and **not** the remote
+  path or `buildDir`, so it still gets a workspace of its own, named after its folder. `bica init
+  --from-main` is unchanged, and remains the way to share the main checkout's workspace on purpose.
+  `bica doctor` says when the host was inherited. **This changes what an existing worktree does:** one
+  that relied on `~/.ssh/config` holding a single host now uses the main checkout's, if that names one.
+
+### Fixed
+- **A checkout with no host was told to use a Git server.** With nothing configured, bica looks in
+  `~/.ssh/config`. Every `Host` entry counted, including the ones for Git hosting, so a file with two
+  machines and two GitHub entries produced `export BICA_SSH_HOST=github-personal`: the first name in the
+  alphabet. Entries that log in as `git`, or that lead to github.com, gitlab.com, bitbucket.org,
+  codeberg.org, sr.ht or Azure DevOps, are no longer candidates, in the error, the prompt or `bica init`.
+  What each entry resolves to is asked of `ssh -G`, so `Include` and `Host *` are honoured. One machine
+  beside any number of Git entries is now chosen without asking; with several, the message lists them and
+  suggests none.
+- **Saving a host chosen at a prompt would have deleted the others.** The settings file is rewritten
+  whole, and the writer knew four keys. It writes `hosts:` back.
+
 ## 0.10.28 — 2026-12-15
 
 ### Changed

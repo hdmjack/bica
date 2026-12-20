@@ -18,9 +18,8 @@ import {
   workspaceKey,
 } from './lib/workspaceKey';
 
-import { mainCheckoutOf } from './lib/mainCheckout';
-import { readLocalBicaSettings } from './localBicaSettings';
-import type { LocalBicaSettings } from './localBicaSettings';
+import { resolveHostSettings } from './hostSettings';
+import type { ResolvedHostSettings } from './hostSettings';
 
 /** Preferred single-file workspace spec (sync + optional bica:). */
 export const BICA_SPEC_FILE = 'bica.yml';
@@ -574,18 +573,28 @@ export interface RemoteEnvConfig {
   sshHost: string;
   /** Directory on the remote machine, e.g. ~/code/my-repo */
   remoteWorkspacePath: string;
+  /**
+   * Where the host came from, when it is not simply this checkout's own default: `--host`, the
+   * environment, or the main checkout a worktree belongs to. `bica doctor` says it, because a
+   * command that ran on an unexpected machine is otherwise explained by nothing on the screen.
+   */
+  hostOrigin?: string;
 }
 
-function readSshHost(repoRoot: string): string | undefined {
-  const fromEnv = process.env.BICA_SSH_HOST?.trim();
-  if (fromEnv !== undefined && fromEnv.length > 0) {
-    return fromEnv;
+/**
+ * A host named with `--host` comes first, ahead of `BICA_SSH_HOST`: naming a machine for one command
+ * is the more specific instruction, and the variable is often exported for a whole shell session.
+ * After those, this checkout's settings, and for a linked worktree its main checkout's.
+ */
+function readSshHost(settings: ResolvedHostSettings): string | undefined {
+  if (settings.name === undefined) {
+    const fromEnv = process.env.BICA_SSH_HOST?.trim();
+    if (fromEnv !== undefined && fromEnv.length > 0) {
+      return fromEnv;
+    }
   }
-  const local = readLocalBicaSettings(repoRoot).sshHost?.trim();
-  if (local !== undefined && local.length > 0) {
-    return local;
-  }
-  return undefined;
+  const fromSettings = settings.sshHost?.trim();
+  return fromSettings !== undefined && fromSettings.length > 0 ? fromSettings : undefined;
 }
 
 /**
@@ -652,7 +661,7 @@ export function canonicalRemoteWorkspacePath(
 
 function readRemoteWorkspacePath(
   repoRoot: string,
-  local: LocalBicaSettings,
+  local: ResolvedHostSettings,
 ): string {
   const fromEnv = process.env.BICA_REMOTE_PATH?.trim();
   if (fromEnv !== undefined && fromEnv.length > 0) {
@@ -662,6 +671,11 @@ function readRemoteWorkspacePath(
   if (fromFile !== undefined && fromFile.length > 0) {
     return canonicalRemoteWorkspacePath(fromFile);
   }
+  return defaultRemoteWorkspacePath(repoRoot);
+}
+
+/** The remote path a checkout gets when nothing names one. */
+export function defaultRemoteWorkspacePath(repoRoot: string): string {
   const repoBasename = path.basename(repoRoot);
   // The default includes the local username, so that teammates sharing a remote login do not all
   // land on one workspace. They would not collide quietly: the second is refused by the lease, and
@@ -670,28 +684,29 @@ function readRemoteWorkspacePath(
   return `~/code/${os.userInfo().username}/${repoBasename}`;
 }
 
-/** For a linked worktree whose main checkout has a host configured: where to copy it from. */
-function mainHostHint(repoRoot: string): string {
-  const main = mainCheckoutOf(repoRoot);
-  if (
-    main === undefined ||
-    readLocalBicaSettings(main).sshHost === undefined
-  ) {
-    return '';
+function describeHostOrigin(settings: ResolvedHostSettings, sshHost: string): string | undefined {
+  if (settings.name !== undefined) {
+    return settings.inheritedFrom === undefined
+      ? `--host ${settings.name}`
+      : `--host ${settings.name}, defined in the main checkout at ${settings.inheritedFrom}`;
   }
-  return (
-    `\nThis is a linked worktree, and the main checkout at ${main} has a host in .bica/local.yml. ` +
-    '`bica init --from-main` copies it here.'
-  );
+  if (sshHost !== settings.sshHost) {
+    return 'from BICA_SSH_HOST';
+  }
+  return settings.inheritedFrom === undefined
+    ? undefined
+    : `host from the main checkout at ${settings.inheritedFrom}`;
 }
 
 export function loadRemoteEnvConfig(repoRoot: string): RemoteEnvConfig {
-  const local = readLocalBicaSettings(repoRoot);
-  const sshHost = readSshHost(repoRoot);
+  // Throws for a `--host` that names nothing: running on the default machine instead would be a
+  // command that worked, on the wrong one.
+  const local = resolveHostSettings(repoRoot);
+  const sshHost = readSshHost(local);
   if (!sshHost) {
     throw new Error(
-      'SSH host not configured: set BICA_SSH_HOST, run `bica init`, or run from a TTY to be prompted (see `bica help`).' +
-        mainHostHint(repoRoot),
+      'SSH host not configured: run `bica init`, add one with `bica hosts add <name>`, set ' +
+        'BICA_SSH_HOST, or run from a TTY to be prompted (see `bica help`).',
     );
   }
 
@@ -707,7 +722,8 @@ export function loadRemoteEnvConfig(repoRoot: string): RemoteEnvConfig {
     );
   }
 
-  return { sshHost, remoteWorkspacePath };
+  const hostOrigin = describeHostOrigin(local, sshHost);
+  return { sshHost, remoteWorkspacePath, ...(hostOrigin === undefined ? {} : { hostOrigin }) };
 }
 
 /**

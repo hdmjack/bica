@@ -33,6 +33,15 @@ export interface ParsedGlobals {
    * when its connection goes, and a run that must not is a choice.
    */
   reconnect: boolean;
+  /**
+   * `--host <name>`: the machine this one command runs on, by its name in `.bica/local.yml`.
+   *
+   * Read only **before** the subcommand, unlike every other global. `--host` is one of the commonest
+   * flags a dev server takes (`vite --host`, `storybook dev --host 0.0.0.0`), and the others are
+   * pulled from the whole command line: taken from anywhere, this one would be stripped out of
+   * `bica run pnpm dev --host` and the server would quietly start without it.
+   */
+  host: string | undefined;
   rest: string[];
 }
 
@@ -55,9 +64,21 @@ export function parseArgs(argv: string[]): ParsedGlobals {
   let writeBack = false;
   let detach = false;
   let reconnect = false;
+  let host: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--yes' || a === '-y') {
+    if (rest.length === 0 && (a === '--host' || a.startsWith('--host='))) {
+      // `rest` is still empty, so no subcommand has been seen and this is bica's own.
+      if (a === '--host') {
+        host = requireValue(argv, i, '--host', 'the name of a host in .bica/local.yml (see `bica hosts`)');
+        i += 1;
+      } else {
+        host = a.slice('--host='.length);
+        if (host === '') {
+          throw new Error('usage: --host requires the name of a host in .bica/local.yml (see `bica hosts`)');
+        }
+      }
+    } else if (a === '--yes' || a === '-y') {
       autoYes = true;
     } else if (a === '--return-flow') {
       returnFlow = true;
@@ -74,5 +95,5 @@ export function parseArgs(argv: string[]): ParsedGlobals {
       rest.push(a);
     }
   }
-  return { autoYes, pm, returnFlow, writeBack, detach, reconnect, rest };
+  return { autoYes, pm, returnFlow, writeBack, detach, reconnect, host, rest };
 }

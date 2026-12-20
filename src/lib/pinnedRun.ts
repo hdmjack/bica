@@ -32,7 +32,7 @@ import {
   findBuildInfoPaths,
 } from './splitBuildState';
 import { warnAboutStaleRemoteGit } from './staleRemoteGit';
-import { readLocalBicaSettings } from '../localBicaSettings';
+import { resolveHostSettings } from '../hostSettings';
 import { pushPinnedWorkingTree } from './pinnedSync';
 import type { PinnedPushResult } from './pinnedSync';
 import {
@@ -392,7 +392,7 @@ export async function pinWorkingTree(
   if (
     wantsPinnedMtimeRepair({
       ...prep,
-      buildDir: readLocalBicaSettings(prep.repoRoot).buildDir,
+      buildDir: resolveHostSettings(prep.repoRoot).buildDir,
     })
   ) {
     const repaired = repairSyncedMtimes({

@@ -9,14 +9,11 @@ import { hasProblem } from './lib/doctor';
 import { ensureBicaIsGitignored } from './lib/gitignore';
 import { mainCheckoutOf } from './lib/mainCheckout';
 import {
+  readLocalBicaSettings,
   LOCAL_BICA_SETTINGS_RELATIVE,
   writeLocalBicaSettings,
 } from './localBicaSettings';
-import {
-  collectHostAliasesFromSshConfigFile,
-  DEFAULT_USER_SSH_CONFIG_PATH,
-  resolveUnambiguousSshHostFromUserConfig,
-} from './sshConfig';
+import { collectBuildHostCandidates } from './sshConfig';
 import {
   BICA_SPEC_FILE,
   findBicaSpecPath,
@@ -194,14 +191,16 @@ export async function runSetupWizard(repoRoot: string): Promise<void> {
     ok(`Wrote ${path.relative(process.cwd(), specPath) || BICA_SPEC_FILE}`),
   );
 
-  const hosts = collectHostAliasesFromSshConfigFile(
-    DEFAULT_USER_SSH_CONFIG_PATH,
-  );
+  // Machines only: an entry for Git hosting is not somewhere to run commands. See `isGitForge`.
+  const hosts = collectBuildHostCandidates();
 
+  // A host already in local.yml -- from `bica hosts add`, which is how it gets there without a
+  // terminal -- is offered before anything inferred.
+  const existingLocal = readLocalBicaSettings(repoRoot);
   let sshInitial =
     process.env.BICA_SSH_HOST?.trim() ??
-    resolveUnambiguousSshHostFromUserConfig() ??
-    '';
+    existingLocal.sshHost ??
+    (hosts.length === 1 ? hosts[0] : '');
 
   if (sshInitial === '' && hosts.length === 0) {
     console.log(
@@ -277,7 +276,7 @@ export async function runSetupWizard(repoRoot: string): Promise<void> {
       type: 'text',
       name: 'remotePath',
       message: 'Remote workspace path (directory on the SSH host)',
-      initial: defaultRemote,
+      initial: existingLocal.remotePath ?? defaultRemote,
     },
     PROMPT_OPTS,
   );
@@ -286,7 +285,8 @@ export async function runSetupWizard(repoRoot: string): Promise<void> {
   const remotePath = remotePathRaw.length > 0 ? remotePathRaw : defaultRemote;
 
   if (sshHost !== '') {
-    writeLocalBicaSettings(repoRoot, { sshHost, remotePath });
+    // Over what is there, not instead of it: the file may already name other machines.
+    writeLocalBicaSettings(repoRoot, { ...existingLocal, sshHost, remotePath });
     process.env.BICA_SSH_HOST = sshHost;
     process.env.BICA_REMOTE_PATH = remotePath;
     const ignored = ensureBicaIsGitignored(repoRoot);

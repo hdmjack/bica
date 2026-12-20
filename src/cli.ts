@@ -159,6 +159,8 @@ import {
   resolveActivePackageManagerPlugins,
   resolveActiveRemoteShellPlugins,
 } from './resolveActivePlugins';
+import { HOST_NAME_ENV } from './hostSettings';
+import { cmdHosts } from './hostsCommand';
 import { cmdInit, ensureBicaWorkspaceOrInteractiveSetup } from './setupWizard';
 import {
   getRepoRoot,
@@ -298,6 +300,13 @@ Workspace
   doctor                      Check everything bica needs — local tools, config, the remote and its
                               toolchain — and say what to do about whatever is missing. Exits non-zero
                               if something would stop a run. Run this first when anything is odd.
+  hosts                       The machines this checkout can run on, and which is the default. A
+                              linked git worktree with no settings of its own uses its main
+                              checkout's machines, at a remote path of its own.
+  hosts add <name>            Add a machine, where <name> is what \`ssh <name>\` reaches. No prompt.
+                              \`--ssh-host <destination>\` when the name is not the ssh destination;
+                              \`--remote-path <path>\` when it keeps the checkout somewhere else. The
+                              first one added becomes the default. \`hosts remove <name>\` undoes it.
 
 File sync
   prepare                     Read bica.yml + BICA_* / .bica/local.yml → write the sync project file
@@ -376,6 +385,8 @@ Config precedence (no merging)
 
 Environment
   BICA_SSH_HOST                  SSH target (optional: .bica/local.yml, ~/.ssh/config, or prompt)
+  BICA_HOST                      A host by its name in .bica/local.yml, as \`--host <name>\` sets it for
+                                 one command. Wins over BICA_SSH_HOST.
   BICA_REMOTE_PATH               Remote workspace path (default ~/code/<local user>/<repo folder name>)
   BICA_LOGIN_SHELL               Remote shell for non-interactive commands (default zsh)
   BICA_LOGIN_FLAGS               Flags for that shell (default -lc for zsh)
@@ -396,6 +407,10 @@ Globals (parsed from the full argv; not forwarded to the remote — put before "
   --pm <id>              Disambiguate package-manager hooks when several could match argv[0]
   --return-flow          Pull remote artifacts back for a pinned run
   --write-back           Copy home the files the command wrote (implies a pinned run)
+
+Read only before the subcommand, because programs take a flag of the same name
+  --host <name>          Run this one command on another machine from \`bica hosts\`:
+                         bica --host pc run cargo bench. After "run" it is the command's own flag.
 
 Examples
   bica init
@@ -1812,6 +1827,11 @@ async function main(): Promise<void> {
     die(msg);
   }
   const { autoYes, pm, rest } = globals;
+  // Through the environment, so that everything in this process and the watchers it starts resolve
+  // the configuration to the same machine without the name being threaded through every call.
+  if (globals.host !== undefined) {
+    process.env[HOST_NAME_ENV] = globals.host;
+  }
 
   // Maintainer: tsx watch (see scripts/dev.cjs) re-runs the CLI on save; default argv is this
   // no-op so we do not print the full help page on every file change.
@@ -1848,6 +1868,9 @@ async function main(): Promise<void> {
     switch (sub) {
       case 'init':
         await cmdInit(tail);
+        break;
+      case 'hosts':
+        cmdHosts(tail);
         break;
       case 'prepare':
         await cmdPrepare();
@@ -1901,6 +1924,14 @@ async function main(): Promise<void> {
         await cmdQueue();
         break;
       case 'run':
+        // Everything after `run` is the remote command, and no program is called `--host`. Left
+        // alone, this would be sent to the default machine and fail there as "command not found".
+        if (tail[0] === '--host' || tail[0]?.startsWith('--host=') === true) {
+          die(
+            '`--host` goes before `run`: bica --host <name> run <command>.\n' +
+              'After `run` it belongs to the command, as in `bica run pnpm dev --host`.',
+          );
+        }
         await cmdRun({
           pm,
           returnFlow: globals.returnFlow,

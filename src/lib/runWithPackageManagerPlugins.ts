@@ -2,7 +2,7 @@ import { resolveBicaPluginConfig } from '../bicaWorkspaceConfig';
 import { CONNECTION_LOST_EXIT } from './connectionLoss';
 import { launchDetachedRun } from './detachedRun';
 import { buildEnvForwarding, describeEnvForwarding } from './envPassthrough';
-import { readLocalBicaSettings } from '../localBicaSettings';
+import { resolveHostSettings } from '../hostSettings';
 import { claimPathExpr } from './remoteClaim';
 import { argvToPosixShCommand } from '../remoteArgvToShellCommand';
 import {
@@ -551,7 +551,7 @@ export async function runRemoteCommandWithPmHooks(options: {
   const forwarding = buildEnvForwarding(options.prep.env);
   // `$BICA_BUILD_DIR` goes across whether or not anything is declared in `env:`: it is bica's own
   // answer to "where does this checkout build", not one of the user's variables.
-  const buildDir = readLocalBicaSettings(repoRoot).buildDir;
+  const buildDir = resolveHostSettings(repoRoot).buildDir;
   const envScript =
     buildDir === undefined
       ? forwarding.script

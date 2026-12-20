@@ -1,15 +1,12 @@
 import * as readline from 'node:readline/promises';
 import prompts from 'prompts';
 
+import { resolveHostSettings } from '../hostSettings';
 import {
   readLocalBicaSettings,
   writeLocalBicaSettings,
 } from '../localBicaSettings';
-import {
-  collectHostAliasesFromSshConfigFile,
-  DEFAULT_USER_SSH_CONFIG_PATH,
-  resolveUnambiguousSshHostFromUserConfig,
-} from '../sshConfig';
+import { collectBuildHostCandidates } from '../sshConfig';
 import { getGitRepoRoot } from '../syncProject';
 
 /**
@@ -106,54 +103,68 @@ function sshHostAlreadyResolved(): boolean {
  * Ensures BICA_SSH_HOST is set.
  *
  * Resolution order:
- *   1. BICA_SSH_HOST env var
- *   2. sshHost in .bica/local.yml (from bica init or saveHost)
- *   3. Single Host alias auto-detected from ~/.ssh/config
- *   4. Numbered prompt when multiple hosts exist (TTY only — saves the choice)
- *   5. Free-text prompt for manual entry (TTY only)
- *   6. Error with actionable hints (non-TTY)
+ *   1. The host named with `--host`, from .bica/local.yml
+ *   2. BICA_SSH_HOST env var
+ *   3. sshHost in .bica/local.yml (from bica init or saveHost)
+ *   4. For a linked git worktree, sshHost in the main checkout's .bica/local.yml
+ *   5. The one machine in ~/.ssh/config, when there is exactly one that is not a Git forge
+ *   6. Numbered prompt when there are several (TTY only — saves the choice)
+ *   7. Free-text prompt for manual entry (TTY only)
+ *   8. Error with actionable hints (non-TTY)
  */
 export async function ensureRemoteSshHostFromEnvOrPrompt(): Promise<void> {
-  if (sshHostAlreadyResolved()) {
-    return;
-  }
-
+  let root: string | undefined;
   try {
-    const root = getGitRepoRoot();
-    const fromLocal = readLocalBicaSettings(root).sshHost?.trim();
-    if (fromLocal !== undefined && fromLocal.length > 0) {
-      process.env[REMOTE_HOST_ENV] = fromLocal;
-      return;
-    }
+    root = getGitRepoRoot();
   } catch {
     // Not a git repo — fall through to ~/.ssh/config and prompts
+    root = undefined;
   }
 
-  const fromSshConfig = resolveUnambiguousSshHostFromUserConfig();
-  if (fromSshConfig) {
-    process.env[REMOTE_HOST_ENV] = fromSshConfig;
+  if (root !== undefined) {
+    // Not caught: a `--host` that names nothing is an error to report, not a reason to go looking
+    // in ~/.ssh/config for some other machine.
+    const settings = resolveHostSettings(root);
+    const fromSettings = settings.sshHost?.trim();
+    if (settings.name !== undefined && fromSettings !== undefined && fromSettings.length > 0) {
+      process.env[REMOTE_HOST_ENV] = fromSettings;
+      return;
+    }
+    if (sshHostAlreadyResolved()) {
+      return;
+    }
+    if (fromSettings !== undefined && fromSettings.length > 0) {
+      process.env[REMOTE_HOST_ENV] = fromSettings;
+      return;
+    }
+  } else if (sshHostAlreadyResolved()) {
     return;
   }
 
-  const found = collectHostAliasesFromSshConfigFile(
-    DEFAULT_USER_SSH_CONFIG_PATH,
-  );
+  const found = collectBuildHostCandidates();
+  if (found.length === 1) {
+    process.env[REMOTE_HOST_ENV] = found[0];
+    return;
+  }
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     let hostHint = '';
     if (found.length > 1) {
+      // Listed, and none of them put forward: the first in alphabetical order is not a
+      // recommendation, and a caller that pastes the suggested line should not land on a machine
+      // nobody chose.
       hostHint =
-        `Multiple Host entries found in ~/.ssh/config: ${found.join(', ')}.\n` +
-        `Pick one and set it explicitly:\n  export ${REMOTE_HOST_ENV}=${found[0]}\n`;
-    } else if (found.length === 0) {
+        `Several machines found in ~/.ssh/config: ${found.join(', ')}.\n` +
+        'Say which one this checkout uses, once:\n  bica hosts add <one of them>\n';
+    } else {
       hostHint =
-        'No Host entries found in ~/.ssh/config.\n' +
+        'No machine to run on found in ~/.ssh/config (entries for Git hosting are not counted).\n' +
         'Add a Host block for your remote machine, or set the env var directly.\n';
     }
     throw new Error(
-      `${REMOTE_HOST_ENV} is not set and could not be inferred from ~/.ssh/config.\n\n` +
+      `${REMOTE_HOST_ENV} is not set, .bica/local.yml names no host, and one could not be inferred from ~/.ssh/config.\n\n` +
         hostHint +
-        '\nSet the host explicitly:\n' +
+        '\nOr set the host for this shell only:\n' +
         `  export ${REMOTE_HOST_ENV}=<host>\n\n` +
         'Optional — remote directory (defaults to ~/code/<your username>/<this repo folder>):\n' +
         '  export BICA_REMOTE_PATH=~/code/my-repo\n\n' +

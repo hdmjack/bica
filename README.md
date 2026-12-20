@@ -40,6 +40,7 @@ gitignored). Run `bica init` to create both. Background and measurements are in
 [Quick start](#quick-start) ·
 [`bica doctor`](#when-something-is-wrong-bica-doctor) ·
 [Sharing a remote machine](#sharing-a-remote-machine) ·
+[More than one machine](#more-than-one-machine) ·
 [`bica run`](#bica-run) ·
 [Troubleshooting](#troubleshooting) ·
 [Platform support](#platform-support) ·
@@ -178,6 +179,55 @@ shared login is not recommended.
 The remote workspace is **leased** for the duration of a run: a second run against the same workspace
 refuses with exit 98 rather than syncing over the first. That is per workspace directory, so with one
 directory each you will never see it.
+
+## More than one machine
+
+A checkout has one default host, and can name others. `.bica/local.yml`:
+
+```yaml
+sshHost: mini                  # the default: what a plain `bica run` uses
+remotePath: ~/code/game
+hosts:
+  pc:                          # nothing under it: `ssh pc`, at the same remote path
+  gpu:
+    sshHost: dev@10.0.0.9      # when the name is not the ssh destination
+    remotePath: /srv/game      # when that machine keeps the checkout somewhere else
+```
+
+```bash
+bica hosts                         # what is set up here, and which is the default
+bica hosts add pc                  # writes the entry; no prompt, so an agent can run it
+bica --host pc run cargo bench     # this one command, on that machine
+bica --host pc doctor              # check it before relying on it
+```
+
+**`--host` goes before the subcommand, and only there.** bica's other flags are read from the whole
+command line, but `--host` is one of the commonest flags a dev server takes, and
+`bica run pnpm dev --host` has to reach the server untouched. `bica run --host pc …` is refused with
+the right form in the message. `BICA_HOST=pc` does the same as the flag for everything started from
+a shell.
+
+**Each machine is a workspace of its own.** The synced tree, the install record, the lease and the
+queue all live on the machine they describe, so a first run on a second host copies the tree and
+installs there, and two machines never wait on each other's lease. Nothing is chosen for you:
+there is no picking the less busy machine and no falling back to another when one is unreachable,
+because a machine that has not been used lately is usually the slower choice however idle it is.
+
+**A name nothing defines is refused**, with the names that exist. A mistyped `--host` that fell back
+to the default would be a command that worked, on the wrong machine.
+
+**A git worktree uses its main checkout's machines.** `.bica/local.yml` is never committed, so a new
+worktree has none. It takes the default host, the named hosts and `maxRuns` from the main checkout's
+file, and keeps a remote path of its own (`~/code/<user>/<worktree folder>` unless its own
+`local.yml` says otherwise). The machine is inherited and the path is not: a worktree in the main
+checkout's remote directory would take turns with it under the lease, each run replacing the other's
+tree. `bica init --from-main` is still there for when that shared workspace is what you want, and
+`bica doctor` says when the host came from the main checkout.
+
+**Which host wins:** `--host` or `BICA_HOST`, then `BICA_SSH_HOST`, then this checkout's `sshHost`,
+then the main checkout's, then `~/.ssh/config` if it holds exactly one machine. Entries for Git
+hosting (`User git`, or github.com and its like) are not machines and are never offered.
+`BICA_REMOTE_PATH` overrides the path for whichever host is in use.
 
 ## `bica run`
 
@@ -1204,6 +1254,7 @@ taken over, with a line saying so, because otherwise every hard kill would need 
 | Variable | Purpose |
 | --- | --- |
 | `BICA_SSH_HOST` | SSH target (or TTY prompt) |
+| `BICA_HOST` | A host by its name in `.bica/local.yml`; what `--host <name>` sets for one command. Wins over `BICA_SSH_HOST`. See [More than one machine](#more-than-one-machine) |
 | `BICA_REMOTE_PATH` | Remote workspace path (default `~/code/<local user>/<repo folder name>`) |
 | `BICA_LOGIN_SHELL` | Remote shell for non-interactive commands (default `zsh`) |
 | `BICA_LOGIN_FLAGS` | Flags for that shell (default `-lc` for zsh) |

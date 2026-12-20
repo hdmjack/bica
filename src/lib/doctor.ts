@@ -49,7 +49,7 @@ export interface DoctorProbes {
   platform: string;
   /** Resolved configuration, or the reason there is none. */
   config:
-    | { ok: true; sshHost: string; remoteWorkspacePath: string }
+    | { ok: true; sshHost: string; remoteWorkspacePath: string; hostOrigin?: string }
     | { ok: false; reason: string };
   /** Whether this repository ignores bica's local state directory. */
   bicaIsGitignored: boolean | undefined;
@@ -147,7 +147,9 @@ function checkConfig(probes: DoctorProbes): CheckResult {
   return {
     name: 'Configuration',
     status: 'ok',
-    detail: `${probes.config.sshHost}:${probes.config.remoteWorkspacePath}`,
+    detail:
+      `${probes.config.sshHost}:${probes.config.remoteWorkspacePath}` +
+      (probes.config.hostOrigin === undefined ? '' : ` (${probes.config.hostOrigin})`),
   };
 }
 
@@ -551,6 +553,7 @@ export function doctorContextForThisRepo(options: {
   remoteConfig: (repoRoot: string) => {
     sshHost: string;
     remoteWorkspacePath: string;
+    hostOrigin?: string;
   };
   preamble: (repoRoot: string) => string;
 }): {
@@ -567,6 +570,7 @@ export function doctorContextForThisRepo(options: {
       ok: true,
       sshHost: resolved.sshHost,
       remoteWorkspacePath: resolved.remoteWorkspacePath,
+      ...(resolved.hostOrigin === undefined ? {} : { hostOrigin: resolved.hostOrigin }),
     };
   } catch (e: unknown) {
     config = { ok: false, reason: e instanceof Error ? e.message : String(e) };
