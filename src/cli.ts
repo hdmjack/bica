@@ -144,6 +144,7 @@ import {
 } from './lib/runQueue';
 import {
   ensureRemoteInstallsForWorkspace,
+  ensureRemoteWorkspaceDirectory,
   runRemoteCommandWithPmHooks,
 } from './lib/runWithPackageManagerPlugins';
 import type { DetachOutcomeSink } from './lib/runWithPackageManagerPlugins';
@@ -495,6 +496,15 @@ async function cmdStart(autoYes: boolean): Promise<void> {
   });
   if (stop !== undefined) {
     process.exit(stop);
+  }
+  // As a run does, and for the same machine: one bica has never used, where the default path's
+  // parents do not exist yet. See `runWithLiveSession`.
+  const dirReady = await ensureRemoteWorkspaceDirectory(
+    prep.config.sshHost,
+    prep.config.remoteWorkspacePath,
+  );
+  if (dirReady.code !== 0) {
+    process.exit(dirReady.code);
   }
   // A marker a crashed run left here would make this deliberate session look like its leftover.
   removeLiveRunMarker(prep.repoRoot, prep.workspaceKey);
@@ -1189,6 +1199,20 @@ async function runWithLiveSession(options: {
     }
   }
 
+  // Made before anything is copied into it, parents included. The seed and the `.git` mirror below
+  // are both rsync, which creates the last directory of its destination and no more, and the default
+  // path is `~/code/<user>/<repo>`: on a machine bica had never used, two levels were missing, both
+  // copies failed with `mkdir ... No such file or directory`, and the run exited 94 on every attempt
+  // -- a first run that could not succeed. This path used to leave the directory to the command
+  // step, which is after both copies; a pinned run has always made it first.
+  const dirReady = await ensureRemoteWorkspaceDirectory(
+    prep.config.sshHost,
+    prep.config.remoteWorkspacePath,
+  );
+  if (dirReady.code !== 0) {
+    return dirReady.code;
+  }
+
   chrome(
     `${dim('Starting one-way sync to')} ${syncRemoteTarget(remoteSyncUrl)}\n`,
   );
@@ -1420,6 +1444,8 @@ async function runWithLiveSession(options: {
       generatedCommand: options.prep.generatedCommand,
       generatedInputs: options.prep.generatedInputs,
       pmOverride: pm,
+      // The command step can no longer tell the directory is new, now that it exists by then.
+      workspaceCreated: dirReady.created,
       assertRunId: options.owner.runId,
       claimPathExpr: claimPathExpr(prep.config.remoteWorkspacePath),
     });

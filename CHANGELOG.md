@@ -3,6 +3,23 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.30 — 2026-12-19
+
+### Fixed
+- **A first run against a machine bica had never used could not succeed.** Found by running the
+  documented steps on a new Debian machine: `bica run` exited 94 on every attempt with
+  `rsync: [Receiver] mkdir "/home/dev/code/dev/sample-app/.git" failed: No such file or directory`, and
+  suggested re-running or `git: sync: false`, neither of which was the cause. The default remote path is
+  `~/code/<user>/<repo>`; on a new machine two levels of it are missing; the seed and the `.git` mirror
+  are rsync, which creates the last directory of its destination and no more; and an ordinary run left
+  creating the workspace to the command step, which comes after both. A pinned run has always made the
+  directory first, and anybody whose `~/code/<user>` already existed never saw it. An ordinary run now
+  makes the workspace, parents included, before anything is copied into it. `bica start` does the same.
+  - **A workspace an ordinary run has just created is installed into, whatever the record says.** The
+    command step clears a stale install record when it finds the directory new, and by then it never
+    was: something earlier had made it. It is now told, as a pinned run tells it. Deleting a workspace
+    on the remote and running again reinstalls.
+
 ## 0.10.29 — 2026-12-19
 
 ### Added
