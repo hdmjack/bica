@@ -43,9 +43,15 @@ export const rustRemoteShellPlugin: RemoteShellPlugin = {
   },
   remoteShellPreamble(_ctx: AutoDiscoverContext): string {
     return shBlock(
-      // Source cargo env if present; tolerate its absence without a bracket test (zsh -lc parses
-      // a bare `[ ... ]` here as a glob/parse error).
-      '. "$HOME/.cargo/env" 2>/dev/null || true',
+      // Sourced only if it is there, and asked with `test`, not by trying it. This was
+      // `. "$HOME/.cargo/env" 2>/dev/null || true`, which reads as harmless and is not: `.` is a
+      // special builtin, and POSIX has a non-interactive shell exit when one fails, `|| true` or
+      // not. bash and zsh carry on; `sh` and dash stop there, silently, with nothing after this line
+      // run. Commands go through zsh or bash, so runs never showed it, but the doctor asks its
+      // questions under `sh` with this in front, and on a machine with no Rust yet it got no answer
+      // and reported one. `test` and not `[`, which an earlier version of this line avoided because
+      // zsh -lc misread a bare bracket here.
+      'if test -f "$HOME/.cargo/env"; then . "$HOME/.cargo/env"; fi',
       'export PATH="$HOME/.cargo/bin:$PATH"',
     );
   },

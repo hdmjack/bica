@@ -3,6 +3,24 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.32 — 2026-12-20
+
+### Fixed
+- **`bica doctor` called a check that had not run a pass.** On a new Linux machine with no Rust on it,
+  in a Rust project, it printed `ok  Declared toolchain: cargo, rustup are on PATH`,
+  `ok  Remote tooling: node, pnpm, rsync and git are on PATH` and `Ready`. None of the six was installed
+  except rsync and git. The tool checks collected the `MISS` lines from the remote's reply and took an
+  empty list to mean nothing was missing; a script that stops before asking prints no `MISS` lines either.
+  A tool now counts as present only when the reply says so by name. One the reply never mentions is
+  reported as `could not be checked`, with the remote's error if it gave one: a problem for a tool the
+  repository declares, a warning for the general ones, which is what each would be if it were missing.
+- **The Rust plugin's PATH setup ended the script under `sh` when rustup was not installed.** This is
+  what stopped the check above. The line was `. "$HOME/.cargo/env" 2>/dev/null || true`, and `.` is a
+  special builtin: a non-interactive POSIX shell exits when one fails, whatever follows it. bash and zsh
+  carry on, so no run was affected; `sh` and dash stop, silently. The doctor asks its questions under
+  `sh`. It is now `if test -f … ; then . … ; fi`, and both this and the check are tested through real
+  sh, dash, bash and zsh with a home directory rustup has never touched.
+
 ## 0.10.31 — 2026-12-19
 
 ### Fixed

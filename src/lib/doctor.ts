@@ -216,6 +216,65 @@ function checkGitignore(probes: DoctorProbes): CheckResult {
   };
 }
 
+/** What a remote said about each tool it was asked for. */
+interface ToolAnswers {
+  missing: string[];
+  /** Asked about and not mentioned in the reply at all. */
+  unanswered: string[];
+  /** The remote's own words for why, when it gave any. */
+  why: string;
+}
+
+/** The script that asks, exported so a test can put it through a real shell. */
+export function buildToolProbeScript(toolingPreamble: string, tools: readonly string[]): string {
+  return `${toolingPreamble}for t in ${tools.join(' ')}; do command -v "$t" >/dev/null 2>&1 && echo "HAVE $t" || echo "MISS $t"; done\n`;
+}
+
+/**
+ * Ask the remote which of `tools` it has, and keep apart the ones it never answered for.
+ *
+ * This used to collect the `MISS` lines and call an empty list a pass. A script that stopped before
+ * its loop prints no `MISS` lines either, so a check that had not run reported every tool present:
+ * on a new Linux machine with no Rust, in a Rust project, the doctor said `cargo, rustup are on
+ * PATH` and `Ready`. (What stopped it was the PATH setup itself, under `sh`; see
+ * `rustRemoteShellPlugin`. That is fixed, and this is so that the next thing to stop it is seen.)
+ * A tool now counts as present only when the reply says `HAVE` for it by name.
+ */
+function askForTools(probes: DoctorProbes, tools: readonly string[]): ToolAnswers {
+  const reply = probes.remoteScript(buildToolProbeScript(probes.toolingPreamble, tools));
+  const said = (word: string): Set<string> =>
+    new Set(
+      reply.stdout
+        .split('\n')
+        .filter((line) => line.startsWith(`${word} `))
+        .map((line) => line.slice(word.length + 1).trim()),
+    );
+  const have = said('HAVE');
+  const miss = said('MISS');
+  const firstError = reply.stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  return {
+    missing: tools.filter((t) => miss.has(t)),
+    unanswered: tools.filter((t) => !have.has(t) && !miss.has(t)),
+    why: firstError ?? (reply.status === 0 ? '' : `the check exited ${String(reply.status)}`),
+  };
+}
+
+function describeUnanswered(host: string, asked: ToolAnswers): string {
+  return (
+    `could not be checked on ${host}: the check stopped before it answered for ` +
+    `${asked.unanswered.join(', ')}${asked.why === '' ? '' : ` (${asked.why})`}`
+  );
+}
+
+const UNANSWERED_FIX =
+  'This says nothing about whether those tools are there. The check runs the PATH setup bica puts in ' +
+  'front of every command, under `sh`, and that setup did not get as far as the question. ' +
+  '`BICA_DEBUG=1 bica run true` prints it. If a run works and this does not, it is a bug in bica: ' +
+  'report it with this output.';
+
 /**
  * The remote checks, which all depend on the first of them.
  *
@@ -274,28 +333,31 @@ function checkRemote(probes: DoctorProbes): CheckResult[] {
   // built-in ones below.
   const declared = (probes.toolchain ?? []).filter((t) => t.length > 0);
   if (declared.length > 0) {
-    const probe = probes.remoteScript(
-      `${probes.toolingPreamble}for t in ${declared.join(' ')}; do command -v "$t" >/dev/null 2>&1 && echo "HAVE $t" || echo "MISS $t"; done\n`,
-    );
-    const absent = probe.stdout
-      .split('\n')
-      .filter((line) => line.startsWith('MISS '))
-      .map((line) => line.slice('MISS '.length).trim())
-      .filter((t) => t.length > 0);
-    results.push(
-      absent.length === 0
-        ? {
-            name: 'Declared toolchain',
-            status: 'ok',
-            detail: `${declared.join(', ')} are on PATH`,
-          }
-        : {
-            name: 'Declared toolchain',
-            status: 'problem',
-            detail: `${host} has no ${absent.join(', ')}`,
-            fix: `Install ${absent.join(', ')} on ${host}. Without it a run fails with 127 part-way through, which reads as the command failing.`,
-          },
-    );
+    const asked = askForTools(probes, declared);
+    if (asked.unanswered.length > 0) {
+      // A problem, as a missing one would be: "Ready" is a statement that these were looked for.
+      results.push({
+        name: 'Declared toolchain',
+        status: 'problem',
+        detail: describeUnanswered(host, asked),
+        fix: UNANSWERED_FIX,
+      });
+    } else {
+      results.push(
+        asked.missing.length === 0
+          ? {
+              name: 'Declared toolchain',
+              status: 'ok',
+              detail: `${declared.join(', ')} are on PATH`,
+            }
+          : {
+              name: 'Declared toolchain',
+              status: 'problem',
+              detail: `${host} has no ${asked.missing.join(', ')}`,
+              fix: `Install ${asked.missing.join(', ')} on ${host}. Without it a run fails with 127 part-way through, which reads as the command failing.`,
+            },
+      );
+    }
   }
 
   // A pinned toolchain rustup cannot fetch for itself.
@@ -327,26 +389,28 @@ function checkRemote(probes: DoctorProbes): CheckResult[] {
     );
   }
 
-  // Asked through a login shell, because that is where a version manager puts these on PATH, and
-  // asking any other way answers a question nobody has.
-  const tools = probes.remoteScript(
-    `${probes.toolingPreamble}for t in node pnpm rsync git; do command -v "$t" >/dev/null 2>&1 && echo "HAVE $t" || echo "MISS $t"; done\n`,
-  );
-  const missing = tools.stdout
-    .split('\n')
-    .filter((line) => line.startsWith('MISS '))
-    .map((line) => line.slice('MISS '.length).trim())
-    .filter((t) => t.length > 0);
-  results.push(
-    missing.length === 0
-      ? { name: 'Remote tooling', status: 'ok', detail: 'node, pnpm, rsync and git are on PATH' }
-      : {
-          name: 'Remote tooling',
-          status: 'warning',
-          detail: `${missing.join(', ')} not on the remote's PATH`,
-          fix: `Install them on ${host}, or leave it if your commands do not need them. This is checked with the same PATH setup a run uses.`,
-        },
-  );
+  // Asked with the PATH setup bica puts in front of a command, because that is where a version
+  // manager's tools come from, and asking without it answers a question nobody has.
+  const tools = askForTools(probes, ['node', 'pnpm', 'rsync', 'git']);
+  if (tools.unanswered.length > 0) {
+    results.push({
+      name: 'Remote tooling',
+      status: 'warning',
+      detail: describeUnanswered(host, tools),
+      fix: UNANSWERED_FIX,
+    });
+  } else {
+    results.push(
+      tools.missing.length === 0
+        ? { name: 'Remote tooling', status: 'ok', detail: 'node, pnpm, rsync and git are on PATH' }
+        : {
+            name: 'Remote tooling',
+            status: 'warning',
+            detail: `${tools.missing.join(', ')} not on the remote's PATH`,
+            fix: `Install them on ${host}, or leave it if your commands do not need them. This is checked with the same PATH setup a run uses.`,
+          },
+    );
+  }
 
   // How hard the remote is working, which is the question "why is my machine loud" in another form.
   const load = parseLoad(probes.remoteScript(buildLoadScript()).stdout);

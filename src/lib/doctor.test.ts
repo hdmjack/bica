@@ -1,5 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { rustRemoteShellPlugin } from '../plugins/rustRemoteShellPlugin';
 import { formatReport, hasProblem, runChecks } from './doctor';
 import type { CheckResult, DoctorProbes } from './doctor';
 
@@ -108,6 +113,84 @@ describe('what the doctor reports', () => {
       }),
     );
     expect(sawPreamble).toBe(true);
+  });
+
+  it('does not call a check that said nothing a pass', () => {
+    // What happened on a new Linux machine with no Rust, in a Rust project: the script stopped
+    // before its loop, printed nothing, and the doctor reported "cargo, rustup are on PATH" and
+    // "Ready". No MISS lines is not the same as every tool present.
+    const results = runChecks(
+      healthy({
+        toolchain: ['cargo', 'rustup'],
+        remoteScript: (script) =>
+          script.includes('for t in')
+            ? { status: 2, stdout: '', stderr: '' }
+            : { status: 0, stdout: 'BICA_OK\n', stderr: '' },
+      }),
+    );
+    const declared = find(results, 'Declared toolchain');
+    expect(declared.status).toBe('problem');
+    expect(declared.detail).toContain('could not be checked on mini');
+    expect(declared.detail).toContain('cargo, rustup');
+    expect(declared.detail).toContain('exited 2');
+    expect(declared.detail).not.toContain('are on PATH');
+    const tooling = find(results, 'Remote tooling');
+    expect(tooling.status).toBe('warning');
+    expect(tooling.detail).toContain('node, pnpm, rsync, git');
+    expect(hasProblem(results)).toBe(true);
+  });
+
+  it('counts a tool as present only when the reply names it', () => {
+    const results = runChecks(
+      healthy({
+        toolchain: ['cargo', 'rustup', 'ninja'],
+        remoteScript: (script) =>
+          script.includes('for t in cargo')
+            ? { status: 0, stdout: 'HAVE cargo\nMISS ninja\n', stderr: 'sh: 3: something broke\n' }
+            : script.includes('for t in')
+              ? { status: 0, stdout: 'HAVE node\nHAVE pnpm\nHAVE rsync\nHAVE git\n', stderr: '' }
+              : { status: 0, stdout: 'BICA_OK\n', stderr: '' },
+      }),
+    );
+    const declared = find(results, 'Declared toolchain');
+    expect(declared.status).toBe('problem');
+    // rustup is the one nobody answered for; ninja was answered, and cargo is there.
+    expect(declared.detail).toContain('stopped before it answered for rustup');
+    expect(declared.detail).toContain('something broke');
+    expect(find(results, 'Remote tooling').status).toBe('ok');
+  });
+
+  describe.each(['sh', 'dash', 'bash', 'zsh'])('asked through a real %s', (shell) => {
+    // The whole path, as the PC ran it: the Rust plugin's PATH setup in front of the question, a
+    // home directory rustup has never touched, and a shell that is not bash. Under sh and dash the
+    // old setup line ended the script there and the reply was empty.
+    it('says a tool is missing on a machine with no Rust, and does not go quiet', () => {
+      const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bica-doctor-home-')));
+      try {
+        const results = runChecks(
+          healthy({
+            toolchain: ['bica-no-such-tool'],
+            toolingPreamble: rustRemoteShellPlugin.remoteShellPreamble({ repoRoot: home }),
+            remoteScript: (script) => {
+              if (!script.includes('for t in')) {
+                return { status: 0, stdout: 'BICA_OK\n', stderr: '' };
+              }
+              const r = spawnSync(shell, ['-s'], {
+                input: script,
+                encoding: 'utf8',
+                env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
+              });
+              return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+            },
+          }),
+        );
+        const declared = find(results, 'Declared toolchain');
+        expect(declared.detail).toBe('mini has no bica-no-such-tool');
+        expect(declared.status).toBe('problem');
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    });
   });
 
   it('warns rather than fails when a tool the remote may not need is absent', () => {
