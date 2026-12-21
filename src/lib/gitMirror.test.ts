@@ -227,6 +227,10 @@ describe('copying a .git that tools have filled', () => {
     repo = path.join(root, 'repo');
     remote = path.join(root, 'remote');
     fs.mkdirSync(repo);
+    // The workspace exists by the time `.git` is copied into it: a run makes it first. Without it
+    // the copy has two directories to create, which openrsync does and GNU rsync refuses (exit 11),
+    // so these tests passed on macOS and failed on Linux for a reason no run can meet.
+    fs.mkdirSync(remote);
     git(repo, 'init', '-q', '-b', 'main');
     fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
     git(repo, 'add', '-A');
