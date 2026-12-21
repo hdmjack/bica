@@ -608,6 +608,37 @@ mirroring history, HEAD and refs exactly. Commands that resolve files from the c
 `vitest --changed origin/master`, `jest --changed`, `turbo --filter=...[ref]`, a `:changed` script —
 then resolve the same refs they do locally.
 
+**Only git's own part of `.git` is copied.** `.git` is the one directory guaranteed never to be
+committed, so other tools keep things there: `git lfs` stores every large file it has fetched under
+`.git/lfs`, and review and CI tools park caches beside it. In the repository this was reported from,
+`.git` was 10 GB and git's objects were 156 MB of it; the first run from a new worktree sat for forty
+minutes copying the other 9.8. So the copy is a list of what git itself reads: `HEAD`, `config`,
+`objects`, `refs`, `packed-refs`, `index`, `info`, `logs`, `shallow`, `hooks`, `modules` for
+submodules, `reftable`, and the files of a merge, rebase, cherry-pick or bisect in progress. Anything
+else at the top of `.git` stays on your machine, and is removed from a remote that an earlier version
+filled with it. The first copy to a workspace names what was left out. If a command on the remote
+needs one of them:
+
+```yaml
+git:
+  include: [lfs]
+```
+
+**A large copy is announced, and a long one reports where it has got to.** Before the first copy to a
+workspace, bica measures what it is about to send, and above 500 MB says how much, which entries it
+is made of, and how to skip it:
+
+```
+[bica] The .git copy to mini is 3.2GB (objects 3.1GB, modules 110MB). The first copy sends all of it; later runs send only what changed.
+[bica] To skip it: BICA_GIT_SYNC=0 for one run, or `git: { sync: false }` in bica.yml. …
+```
+
+Once, not on every run: after the first copy rsync sends only what changed, and a first copy that was
+interrupted says it again. `BICA_GIT_SYNC_WARN_MB` moves the 500, and `0` turns the notice off. Any
+copy still going after ten seconds says so every ten, with how much the remote holds of how much there
+is: `[bica] Copying .git to mini: 1.2GB of about 3.1GB (40s).` A copy that finishes sooner, which is
+every copy after the first, says nothing.
+
 **On by default since 0.8.0.** It used to be opt-in, on the reasoning that `.git` is a lot of bytes
 nobody asked for. Measured, it is not: a repository's history is a few large packfiles, so rsync has
 almost nothing to walk.
@@ -1266,6 +1297,7 @@ taken over, with a line saying so, because otherwise every hard kill would need 
 | `BICA_RETURN_FLOW` | `0` = disable the post-`bica run` rsync that pulls whitelisted artifacts (snapshots, etc.) **remote → local** (see "Return-flow" above) |
 | `BICA_ARTIFACTS` | `0` = do not bring this run's `artifacts:` home: for a run that builds nothing, such as a check or a test run, so an earlier build's binary is not copied again. For a detached run, set it where `bica wait` runs, since that is what copies |
 | `BICA_GIT_SYNC` | `1`/`0` = enable/disable the pre-`bica run` rsync of `.git` **local → remote** (overrides `git.sync` in `bica.yml`; see "Git-dependent commands" above) |
+| `BICA_GIT_SYNC_WARN_MB` | How large the `.git` copy is, in megabytes, before bica announces it ahead of the first copy to a workspace (default `500`; `0` never announces it) |
 | `BICA_PLUGIN_MODE` | `auto` \| `explicit` |
 | `BICA_PACKAGE_MANAGER_PLUGINS` | Comma-separated ids |
 | `BICA_CREDENTIALS_PLUGINS` | Comma-separated ids |

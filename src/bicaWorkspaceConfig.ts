@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import { isPlainObject } from 'es-toolkit';
 import YAML from 'yaml';
 
+import { GIT_INCLUDE_NAME } from './lib/gitMirror';
+
 import { resolveSyncSpecPath } from './syncProject';
 import type { PluginMode } from './plugins/types';
 
@@ -35,6 +37,33 @@ function readGitSyncFromYaml(doc: unknown): boolean | undefined {
     throw new Error('git.sync must be a boolean (true/false)');
   }
   return sync;
+}
+
+/**
+ * Read `git.include`: further top-level entries of `.git` to copy beside git's own.
+ *
+ * The `.git` copy sends what git itself reads and leaves the rest, because the rest was found to be
+ * tool caches many times the size of the history. This is for the entry a command on the remote
+ * turns out to need after all, `lfs` being the likely one.
+ */
+function readGitIncludeFromYaml(doc: unknown): string[] {
+  if (!isPlainObject(doc) || !isPlainObject(doc.git) || !('include' in doc.git)) {
+    return [];
+  }
+  const include: unknown = doc.git.include;
+  if (!Array.isArray(include) || include.some((entry) => typeof entry !== 'string')) {
+    throw new Error('git.include must be a list of names, e.g. `include: [lfs]`');
+  }
+  const names = (include as string[]).map((entry) => entry.trim().replace(/\/+$/, ''));
+  for (const name of names) {
+    if (!GIT_INCLUDE_NAME.test(name)) {
+      throw new Error(
+        `git.include: ${JSON.stringify(name)} is not the name of one entry at the top of .git. ` +
+          'Name a directory or file there, such as `lfs`, without a path.',
+      );
+    }
+  }
+  return names;
 }
 
 /** Parse a boolean-ish env var: "1"/"true" → true, "0"/"false" → false, unset → undefined. */
@@ -152,6 +181,8 @@ export interface ResolvedBicaPluginConfig {
    * history/HEAD/refs as local. Defaults to false.
    */
   syncGit: boolean;
+  /** `git: include:` -- extra top-level entries of `.git` for that copy to send. */
+  gitSyncInclude: string[];
 }
 
 /**
@@ -218,5 +249,6 @@ export function resolveBicaPluginConfig(
     credentialsPluginIds,
     remoteShellPluginIds,
     syncGit,
+    gitSyncInclude: readGitIncludeFromYaml(doc),
   };
 }

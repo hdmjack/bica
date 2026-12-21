@@ -3,6 +3,35 @@
 Dates are the release date. bica keeps state on the remote that several versions can reach, so
 entries note where a change affects what another version sees.
 
+## 0.10.34 — 2026-12-21
+
+### Changed
+- **The `.git` copy sends git's own files and nothing else.** It sent all of `.git`, and `.git` is where
+  other tools keep things because it is never committed. Reported from a repository whose `.git` was 10 GB:
+  `visual-ci` 4.2 GB and `review` 3.9 GB, both tool caches, `lfs` 1.8 GB, and git's objects 156 MB. The first
+  run from a new worktree stalled for about forty minutes at 2.9 GB of 10, on one line of output. The copy is
+  now a list of what git reads: `HEAD`, `config`, `objects`, `refs`, `packed-refs`, `reftable`, `index` and a
+  split index's shared half, `info`, `logs`, `shallow`, `hooks`, `modules`, and the files of a merge, rebase,
+  cherry-pick, revert or bisect in progress. Anything else at the top of `.git` is left where it is.
+  - **A remote that an earlier version filled is emptied of it.** The copy deletes what it excludes, so the
+    first run with this version removes those caches from each remote workspace. Nothing local is touched.
+  - **`git: { include: [lfs] }` in bica.yml sends an entry that a command on the remote needs.** One name at
+    the top of `.git` each; a path, a pattern or a leading dash is refused.
+  - **Another worktree's state no longer travels from the main checkout.** `.git/worktrees/` was copied
+    when the run came from the main checkout, each entry pointing at a path the remote does not have.
+  - The first copy to a workspace says which entries were left out, once.
+
+### Added
+- **A large `.git` copy is announced before it starts.** Ahead of the first copy to a workspace bica measures
+  what it will send, with `du`, and above 500 MB says how much, the entries it is made of, and that
+  `BICA_GIT_SYNC=0` or `git: { sync: false }` skips it. Once per workspace, and again if that first copy did
+  not complete. `BICA_GIT_SYNC_WARN_MB` moves the threshold; `0` turns the notice off.
+- **A `.git` copy that takes more than ten seconds reports where it has got to, every ten.**
+  `[bica] Copying .git to mini: 1.2GB of about 3.1GB (40s).` The amount is what the remote holds, asked of
+  the remote, so a single large pack arriving shows as progress. The copy ran as a blocking call that could
+  say nothing until it returned; it now runs alongside a timer. Every copy after the first finishes before
+  the first report and prints nothing new.
+
 ## 0.10.33 — 2026-12-20
 
 ### Fixed

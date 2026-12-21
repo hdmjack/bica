@@ -82,6 +82,28 @@ describe('resolveBicaPluginConfig', () => {
     expect(resolveBicaPluginConfig(dir).syncGit).toBe(false);
   });
 
+  it('reads git.include, and sends nothing extra without it', () => {
+    writeWorkspace(dir, MIN_SYNC);
+    expect(resolveBicaPluginConfig(dir).gitSyncInclude).toEqual([]);
+    writeWorkspace(dir, `${MIN_SYNC}\ngit:\n  include: [lfs, "review/"]\n`);
+    // A trailing slash is how a directory is usually written; it names the same entry.
+    expect(resolveBicaPluginConfig(dir).gitSyncInclude).toEqual(['lfs', 'review']);
+    // Beside sync, not instead of it.
+    writeWorkspace(dir, `${MIN_SYNC}\ngit:\n  sync: false\n  include: [lfs]\n`);
+    expect(resolveBicaPluginConfig(dir)).toMatchObject({ syncGit: false, gitSyncInclude: ['lfs'] });
+  });
+
+  it('refuses a git.include that is not one entry at the top of .git', () => {
+    // Each of these would be handed to rsync as a rule: a path reaches below the top, a pattern
+    // matches more than was named, and a leading dash is an option.
+    for (const bad of ['lfs/objects', '*', '-e', '../other', '']) {
+      writeWorkspace(dir, `${MIN_SYNC}\ngit:\n  include: [${JSON.stringify(bad)}]\n`);
+      expect(() => resolveBicaPluginConfig(dir)).toThrow(/git\.include/);
+    }
+    writeWorkspace(dir, `${MIN_SYNC}\ngit:\n  include: lfs\n`);
+    expect(() => resolveBicaPluginConfig(dir)).toThrow(/git\.include must be a list/);
+  });
+
   it('env BICA_GIT_SYNC overrides YAML git.sync', () => {
     writeWorkspace(dir, `${MIN_SYNC}\ngit:\n  sync: true\n`);
     process.env[ENV_GIT_SYNC] = '0';

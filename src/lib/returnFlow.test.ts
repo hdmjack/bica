@@ -343,20 +343,20 @@ describe('rsyncGit', () => {
     return { run, calls };
   };
 
-  it('tries once more after a failure, and reports the second answer', () => {
+  it('tries once more after a failure, and reports the second answer', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const flaky = answers(23, 0);
-    expect(rsyncGit(['-az'], flaky.run)).toEqual({ ran: true, exitCode: 0 });
+    expect(await rsyncGit(['-az'], flaky.run)).toEqual({ ran: true, exitCode: 0 });
     expect(flaky.calls).toEqual([23, 0]);
 
     const broken = answers(23, 23);
-    expect(rsyncGit(['-az'], broken.run)).toEqual({ ran: true, exitCode: 23 });
+    expect(await rsyncGit(['-az'], broken.run)).toEqual({ ran: true, exitCode: 23 });
     vi.restoreAllMocks();
   });
 
-  it('counts a vanished file as a complete copy, since what vanishes from .git is transient', () => {
+  it('counts a vanished file as a complete copy, since what vanishes from .git is transient', async () => {
     const vanished = answers(24);
-    expect(rsyncGit(['-az'], vanished.run)).toEqual({ ran: true, exitCode: 0 });
+    expect(await rsyncGit(['-az'], vanished.run)).toEqual({ ran: true, exitCode: 0 });
     expect(vanished.calls).toEqual([24]);
   });
 });
@@ -406,13 +406,13 @@ describe('a .git copy that failed only because files vanished', () => {
     expect(onlyFilesVanished(255, OPENRSYNC_VANISHED, GIT)).toBe(false);
   });
 
-  it('lets rsyncGit go ahead on the first attempt instead of retrying into the next vanished file', () => {
+  it('lets rsyncGit go ahead on the first attempt instead of retrying into the next vanished file', async () => {
     const calls: number[] = [];
     const run = () => {
       calls.push(23);
       return { status: 23, stdout: '', stderr: `${OPENRSYNC_VANISHED}\n` };
     };
-    expect(rsyncGit(['-az', GIT, 'mini:~/code/app/.git/'], run)).toEqual({ ran: true, exitCode: 0 });
+    expect(await rsyncGit(['-az', GIT, 'mini:~/code/app/.git/'], run)).toEqual({ ran: true, exitCode: 0 });
     expect(calls).toHaveLength(1);
   });
 
@@ -507,7 +507,7 @@ describe('pushGitToRemote, against a repository in use', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("leaves git's lock files behind, and clears one an earlier sync left on the remote", () => {
+  it("leaves git's lock files behind, and clears one an earlier sync left on the remote", async () => {
     const repo = path.join(root, 'repo');
     const remote = path.join(root, 'remote');
     fs.mkdirSync(repo);
@@ -528,7 +528,7 @@ describe('pushGitToRemote, against a repository in use', () => {
       remoteSyncUrl: remote,
       config: { sshHost: 'stub', remoteWorkspacePath: remote },
     } as unknown as PrepareResult;
-    expect(pushGitToRemote(prep)).toEqual({ ran: true, exitCode: 0 });
+    expect(await pushGitToRemote(prep)).toEqual({ ran: true, exitCode: 0 });
     expect(fs.existsSync(path.join(remote, '.git', 'HEAD'))).toBe(true);
     expect(fs.existsSync(path.join(remote, '.git', 'index.lock'))).toBe(false);
     expect(GIT_TRANSIENT_PATTERNS).toContain('*.lock');

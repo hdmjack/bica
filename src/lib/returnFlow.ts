@@ -22,7 +22,17 @@ import {
 import { idleLimitHint } from './sshShare';
 import { SUBPROCESS_MAX_BUFFER } from './subprocessOutput';
 import { SYNC_NOT_READY_EXIT } from './syncProgress';
-import type { RsyncRunner } from './artifacts';
+import {
+  describeLargeMirror,
+  describeLeftOut,
+  describeMirrorProgress,
+  diskUsage,
+  gitMirrorFilterArgs,
+  largeMirrorThreshold,
+  runWithProgress,
+  surveyGitDir,
+} from './gitMirror';
+import type { DiskUsage, RsyncOutcome } from './gitMirror';
 
 /**
  * Trees return-flow must never walk, on top of whatever the user ignores. `.git` is mirrored
@@ -702,19 +712,54 @@ export const GIT_TRANSIENT_PATTERNS: readonly string[] = [
 
 const transientExcludes = GIT_TRANSIENT_PATTERNS.flatMap((p) => ['--exclude', p]);
 
+/** How the `.git` copy runs rsync: possibly over time, so that progress can be reported meanwhile. */
+export type GitRsyncRunner = (args: readonly string[]) => RsyncOutcome | Promise<RsyncOutcome>;
+
+export interface GitPushOptions {
+  /** Extra top-level entries of `.git` to send, from `git: include:` in bica.yml. */
+  include?: readonly string[];
+  /** Replaces rsync, for tests. Given one, no progress is reported. */
+  run?: GitRsyncRunner;
+  /** Replaces `du`, for tests. */
+  usage?: DiskUsage;
+  /** How often to say where a long copy has got to. */
+  progressEveryMs?: number;
+}
+
+/** Recorded once a `.git` copy to a workspace has completed, so its size is announced once, not every run. */
+function gitMirroredMarker(prep: PrepareResult): string | undefined {
+  return typeof prep.workspaceKey === 'string' && prep.workspaceKey !== ''
+    ? path.join(prep.repoRoot, '.bica', `git-mirrored-${prep.workspaceKey}`)
+    : undefined;
+}
+
+function remoteGitBytes(prep: PrepareResult): number | undefined {
+  const result = runRemoteScriptOverStdin(
+    prep.config.sshHost,
+    `cd ${remotePathExprForCd(prep.config.remoteWorkspacePath)} 2>/dev/null || exit 0\n` +
+      'du -sk .git 2>/dev/null | cut -f1\n',
+  );
+  const kilobytes = Number(result.stdout.trim());
+  return result.status === 0 && result.stdout.trim() !== '' && Number.isFinite(kilobytes)
+    ? kilobytes * 1024
+    : undefined;
+}
+
 /**
- * Rsync the local `.git` directory to the remote workspace (local → remote), making the remote git
- * history/HEAD/refs an exact mirror of local. Enables git-dependent commands like `vitest --changed`
- * to resolve the same changed-file set on the remote as they would locally.
+ * Rsync git's own part of the local `.git` to the remote workspace (local → remote), making the
+ * remote git history/HEAD/refs an exact mirror of local. Enables git-dependent commands like
+ * `vitest --changed` to resolve the same changed-file set on the remote as they would locally.
  *
- * Uses `--delete` so stale remote-only refs/objects don't linger (unlike return-flow, which never
- * deletes). A failure is returned rather than thrown, and the caller stops the run on it -- see
- * {@link gitSyncStopsRun}.
+ * Only the entries git itself uses travel; see `gitMirror.ts` for the list and for what `.git` was
+ * found to hold otherwise. Uses `--delete` so stale remote-only refs/objects don't linger (unlike
+ * return-flow, which never deletes), and `--delete-excluded`, so what an earlier version copied and
+ * this one leaves out is removed from the remote too. A failure is returned rather than thrown, and
+ * the caller stops the run on it -- see {@link gitSyncStopsRun}.
  */
-export function pushGitToRemote(
+export async function pushGitToRemote(
   prep: PrepareResult,
-  run: RsyncRunner = defaultRsyncRunner,
-): PullResult {
+  options: GitPushOptions = {},
+): Promise<PullResult> {
   if (!rsyncAvailable()) {
     process.stderr.write(
       `${warn('[bica]')} ${dim('rsync not on PATH; skipping .git sync (install rsync to enable git-dependent commands like --changed).')}\n`,
@@ -731,18 +776,80 @@ export function pushGitToRemote(
   }
 
   const remoteDest = `${ensureTrailingSlash(prep.remoteSyncUrl)}.git/`;
+  const include = options.include ?? [];
+  const allowlist = gitMirrorFilterArgs(include);
+  const host = prep.config.sshHost;
+  const usage = options.usage ?? diskUsage;
+  // Where nearly all the bytes are: a worktree's own directory is its HEAD, its index and its logs.
+  const sharedDir = layout.kind === 'plain' ? layout.gitDir : layout.commonDir;
+
+  // Said before the first copy to a workspace and not again: after it, rsync sends what changed, and
+  // a notice on every run of a large repository would be read once and resented from then on. A
+  // first copy that is interrupted records nothing, so the next attempt says it again.
+  const marker = gitMirroredMarker(prep);
+  let totalBytes: number | undefined;
+  const measure = (): { leftOut: string[]; sizes: Map<string, number>; total: number } => {
+    const survey = surveyGitDir(sharedDir, include, WORKTREE_PRIVATE_ENTRIES);
+    const sizes = usage(sharedDir, survey.mirrored);
+    return {
+      leftOut: survey.leftOut,
+      sizes,
+      total: [...sizes.values()].reduce((a, b) => a + b, 0),
+    };
+  };
+  if (marker === undefined || !fs.existsSync(marker)) {
+    const { leftOut: notSent, sizes, total } = measure();
+    totalBytes = total;
+    const leftOut = describeLeftOut(notSent);
+    if (leftOut !== undefined) {
+      process.stderr.write(`${dim('[bica]')} ${dim(leftOut)}\n`);
+    }
+    const large = describeLargeMirror({ sizes, host, threshold: largeMirrorThreshold() });
+    for (const line of large ?? []) {
+      process.stderr.write(`${warn('[bica]')} ${line}\n`);
+    }
+  }
+
+  // With the real rsync, a copy still going after `progressEveryMs` says where it has got to, and
+  // goes on saying. The remote is asked how much it holds, which sees a large pack arriving where a
+  // count of finished files would sit at zero for the whole of it.
+  const run: GitRsyncRunner =
+    options.run ??
+    ((args) =>
+      runWithProgress('rsync', args, {
+        everyMs: options.progressEveryMs ?? 10_000,
+        onTick: (elapsedMs) => {
+          totalBytes ??= measure().total;
+          process.stderr.write(
+            `${dim('[bica]')} ${dim(describeMirrorProgress({ elapsedMs, host, remoteBytes: remoteGitBytes(prep), totalBytes }))}\n`,
+          );
+        },
+      }));
 
   // A previous sync from a worktree may have left a one-line `.git` *file* there, and rsync cannot
   // make a directory where a file is. Only ever a file: a `.git` directory is what this is building.
   clearRemoteDotGitFile(prep);
 
+  const finished = (result: PullResult): PullResult => {
+    if (result.exitCode === 0 && marker !== undefined) {
+      try {
+        fs.mkdirSync(path.dirname(marker), { recursive: true });
+        fs.writeFileSync(marker, '');
+      } catch {
+        // Without it the size is announced again next time, which is the harmless way to be wrong.
+      }
+    }
+    return result;
+  };
+
   if (layout.kind === 'plain') {
-    const result = rsyncGit(
+    const result = await rsyncGit(
       [
         '-az',
         '--delete',
         '--delete-excluded',
         ...transientExcludes,
+        ...allowlist,
         ensureTrailingSlash(layout.gitDir),
         remoteDest,
       ],
@@ -751,7 +858,7 @@ export function pushGitToRemote(
     if (result.exitCode === 0) {
       restoreSubmodulePointers(prep);
     }
-    return result;
+    return finished(result);
   }
 
   // A worktree becomes an ordinary repository on the remote.
@@ -763,14 +870,16 @@ export function pushGitToRemote(
   process.stderr.write(
     `${dim('[bica]')} ${dim('This is a git worktree; syncing the shared repository and this worktree\'s state as one.')}\n`,
   );
-  const shared = rsyncGit(
+  const shared = await rsyncGit(
     [
       '-az',
       '--delete',
       '--delete-excluded',
+      // Ahead of the allowlist, so that no `include:` can send the other worktrees' state.
       '--exclude',
       'worktrees/',
       ...transientExcludes,
+      ...allowlist,
       ensureTrailingSlash(layout.commonDir),
       remoteDest,
     ],
@@ -779,21 +888,27 @@ export function pushGitToRemote(
   if (shared.exitCode !== 0) {
     return shared;
   }
-  return rsyncGit([
-    '-az',
-    // `--ignore-times`, because the overlay's whole job is to replace files the first pass just
-    // wrote. rsync's quick check skips a file whose size and mtime match, and the file that matters
-    // most here is `HEAD`: `ref: refs/heads/main` and `ref: refs/heads/side` are the same length, and
-    // a worktree created in the same second as its clone has the same timestamp. So the one file that
-    // decides which commit the remote is on was silently not copied, and the remote reported the main
-    // clone's HEAD with every appearance of success. The overlay is small -- HEAD, index, logs and
-    // this worktree's refs -- so forcing it costs nothing worth measuring.
-    '--ignore-times',
-    ...WORKTREE_PRIVATE_ENTRIES.flatMap((entry) => ['--exclude', entry]),
-    ...transientExcludes,
-    ensureTrailingSlash(layout.gitDir),
-    remoteDest,
-  ], run);
+  return finished(
+    await rsyncGit(
+      [
+        '-az',
+        // `--ignore-times`, because the overlay's whole job is to replace files the first pass just
+        // wrote. rsync's quick check skips a file whose size and mtime match, and the file that matters
+        // most here is `HEAD`: `ref: refs/heads/main` and `ref: refs/heads/side` are the same length, and
+        // a worktree created in the same second as its clone has the same timestamp. So the one file that
+        // decides which commit the remote is on was silently not copied, and the remote reported the main
+        // clone's HEAD with every appearance of success. The overlay is small -- HEAD, index, logs and
+        // this worktree's refs -- so forcing it costs nothing worth measuring.
+        '--ignore-times',
+        ...WORKTREE_PRIVATE_ENTRIES.flatMap((entry) => ['--exclude', entry]),
+        ...transientExcludes,
+        ...allowlist,
+        ensureTrailingSlash(layout.gitDir),
+        remoteDest,
+      ],
+      run,
+    ),
+  );
 }
 
 /** Remove a `.git` that is a plain file on the remote, which only a worktree sync can have left. */
@@ -915,16 +1030,16 @@ export function onlyFilesVanished(status: number, output: string, sourceDir: str
  * that has to be read from the output, see {@link onlyFilesVanished}: every run from a repository
  * whose `.git` held a tool's constantly changing wait files failed there, retry and all.
  */
-export function rsyncGit(
+export async function rsyncGit(
   args: string[],
-  run: RsyncRunner = defaultRsyncRunner,
-): PullResult {
+  run: GitRsyncRunner = defaultRsyncRunner,
+): Promise<PullResult> {
   let code = 0;
   let said = '';
   // The source is the one before last, as every caller passes it.
   const sourceDir = args.at(-2) ?? '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const result = run(args);
+    const result = await run(args);
     said = `${result.stderr}${result.stdout}`.trim();
     code = onlyFilesVanished(result.status, said, sourceDir) ? 0 : result.status;
     if (code === 0) {

@@ -398,6 +398,8 @@ Environment
   BICA_GIT_SYNC                  Set to 0 to skip mirroring .git to the remote before a run; on by
                                  default, so \`--changed\` and friends resolve the same refs as local
                                  (overrides git.sync in bica.yml)
+  BICA_GIT_SYNC_WARN_MB          How large that copy is before bica says so ahead of the first one
+                                 to a workspace (default 500); 0 never says
   BICA_WRITE_BACK                Set to 0 to skip noticing which files a run wrote on the remote
                                  (and, with --write-back, copying them home)
   BICA_ARTIFACTS                 Set to 0 to leave this run's \`artifacts:\` on the remote (for a
@@ -1357,10 +1359,10 @@ async function runWithLiveSession(options: {
   // When git.sync is enabled, mirror local .git to the remote so git-dependent commands
   // (e.g. `vitest --changed`, `jest --changed`) resolve the same history/HEAD/refs as local.
   // .git is intentionally Mutagen-ignored; this one-shot rsync avoids continuous index.lock churn.
-  const { syncGit } = resolveBicaPluginConfig(repoRoot);
+  const { syncGit, gitSyncInclude } = resolveBicaPluginConfig(repoRoot);
   if (syncGit) {
     chrome(`${dim('[bica]')} ${dim('Syncing .git → remote (git.sync)…')}\n`);
-    const gitPush = pushGitToRemote(prep);
+    const gitPush = await pushGitToRemote(prep, { include: gitSyncInclude });
     const stop = gitSyncStopsRun(gitPush, prep.config.sshHost);
     if (stop !== undefined) {
       return stop;

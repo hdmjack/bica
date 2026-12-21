@@ -422,10 +422,13 @@ export async function pinWorkingTree(
     }
   }
 
-  const { syncGit } = resolveBicaPluginConfig(prep.repoRoot);
+  const { syncGit, gitSyncInclude } = resolveBicaPluginConfig(prep.repoRoot);
   if (syncGit) {
     chrome(`${dim('[bica]')} ${dim('Syncing .git → remote (git.sync)…')}\n`);
-    const stop = gitSyncStopsRun(pushGitToRemote(prep), prep.config.sshHost);
+    const stop = gitSyncStopsRun(
+      await pushGitToRemote(prep, { include: gitSyncInclude }),
+      prep.config.sshHost,
+    );
     if (stop !== undefined) {
       return { ok: false, code: stop };
     }
